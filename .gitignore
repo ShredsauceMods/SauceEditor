@@ -1,0 +1,29 @@
+
+*.burp
+SaveLevel
+*.har
+**/burp*/
+
+
+shredsauce-captures/
+*.zip
+!apps/editor/public/models.zip
+levelData.bin
+meta.json
+!**/test-fixtures/**/meta.json
+
+
+__pycache__/
+node_modules/
+.DS_Store
+
+# Build output
+dist/
+
+# Real levels used for local tests (they belong to their authors)
+test-fixtures/*
+!test-fixtures/README.md
+
+# Rust / Tauri build output
+apps/editor/src-tauri/target/
+apps/editor/src-tauri/gen/
