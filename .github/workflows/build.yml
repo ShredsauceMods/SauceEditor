@@ -20,9 +20,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 20, cache: npm }
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm test --workspace @sauce/format
       - run: npm run typecheck --workspace @sauce/editor
@@ -40,10 +40,11 @@ jobs:
           - os: ubuntu-22.04
             name: linux
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 20, cache: npm }
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with: { workspaces: "apps/editor/src-tauri -> target" }
@@ -70,7 +71,7 @@ jobs:
             cp $T/bundle/deb/*.deb out/SauceEditor-linux.deb || true
           fi
           ls -la out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: sauce-editor-${{ matrix.name }}
           path: out/*
@@ -78,19 +79,20 @@ jobs:
   extension:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: cd capture-extension && zip -r ../SauceEditor-extension.zip . -x '*.DS_Store'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: sauce-editor-extension
           path: SauceEditor-extension.zip
 
   release:
-    if: github.event_name != 'pull_request'
+    # Publish whatever built, even if one platform failed (e.g. GitHub had no Mac free).
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.extension.result == 'success' }}
     needs: [desktop, extension]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with: { path: dist, merge-multiple: true }
       - name: Update the "Latest build" page (main) or make a release (tags)
         uses: softprops/action-gh-release@v2
