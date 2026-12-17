@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sauce Editor</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
@@ -14,21 +15,69 @@
   <button id="btnSaveAs" title="Save as… (Ctrl+Shift+S)">Save as</button>
   <span class="sep"></span>
   <button id="btnUndo" title="Undo (Ctrl+Z)">Undo</button>
-  <button id="btnRedo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+  <button id="btnRedo" title="Redo (Ctrl+Shift+Z / Ctrl+Y)">Redo</button>
+  <div class="menu">
+    <button id="btnEdit">Edit ▾</button>
+    <div class="menulist" id="editMenu"></div>
+  </div>
   <span class="sep"></span>
   <button id="btnTest" class="accent" title="Send this level to your test slot (Ctrl+T)">Test in game</button>
   <span id="fileName" class="muted"></span>
   <span class="grow"></span>
   <span id="stats" class="muted"></span>
+  <select id="keymap" title="Keyboard and mouse layout">
+    <option value="blender">Blender keys</option>
+    <option value="unity">Unity keys</option>
+  </select>
 </header>
 
 <aside id="palette">
-  <input id="paletteFilter" placeholder="Search objects…" spellcheck="false">
-  <div id="paletteList"></div>
+  <div class="tabs">
+    <button data-tab="objects" class="on">Objects</button>
+    <button data-tab="outliner">Outliner</button>
+  </div>
+  <div class="tabpane on" data-pane="objects">
+    <input id="paletteFilter" placeholder="Search objects…" spellcheck="false">
+    <div id="paletteList"></div>
+  </div>
+  <div class="tabpane" data-pane="outliner">
+    <input id="outlinerFilter" placeholder="Search by name or id…" spellcheck="false">
+    <div id="outlinerList"></div>
+  </div>
 </aside>
 
 <main id="viewport">
   <canvas id="canvas"></canvas>
+  <div id="vpbar">
+    <div class="seg" id="toolSeg">
+      <button data-tool="select" title="Select (Q in Unity keys)">Select</button>
+      <button data-tool="move" title="Move gizmo (W in Unity keys)">Move</button>
+      <button data-tool="rotate" title="Rotate gizmo (E in Unity keys)">Rotate</button>
+      <button data-tool="scale" title="Scale gizmo (R in Unity keys)">Scale</button>
+    </div>
+    <select id="orientSel" title="Transform orientation">
+      <option value="global">Global</option>
+      <option value="local">Local</option>
+    </select>
+    <select id="pivotSel" title="Pivot point: rotate/scale around the selection's middle, or each object around itself">
+      <option value="median">Median</option>
+      <option value="individual">Individual</option>
+    </select>
+    <span class="vsep"></span>
+    <button id="snapBtn" class="tog" title="Snapping on/off (hold Ctrl to flip it while moving)">Snap</button>
+    <select id="snapMode" title="Grid: fixed steps · Corners: corners, edges and faces of other objects · Surface: onto whatever is under the cursor">
+      <option value="grid">Grid</option>
+      <option value="points">Corners</option>
+      <option value="surface">Surface</option>
+    </select>
+    <label class="inc" title="Move step (units)">↔<input id="snapMove" type="number" step="any" min="0"></label>
+    <label class="inc" title="Rotate step (degrees)">⟳<input id="snapRot" type="number" step="any" min="0"></label>
+    <label class="inc" title="Scale step">⤢<input id="snapScale" type="number" step="any" min="0"></label>
+    <label class="chk" title="Surface snap: tilt objects to the surface"><input id="snapAlign" type="checkbox"> Align</label>
+    <span class="vsep"></span>
+    <button id="wireBtn" class="tog" title="Wireframe (Shift+Z)">Wire</button>
+  </div>
+  <div id="viewWidget"></div>
   <div id="dropHint" class="overlay">
     <h2>Open a Shredsauce level</h2>
     <p>Drop a capture <b>.zip</b> or <b>levelData.bin</b> here, or click <b>Open</b>.</p>

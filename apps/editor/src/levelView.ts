@@ -18,6 +18,11 @@ export class LevelView {
   private where: { batch: Batch; instance: number }[] = [];
   private selectionLines = new THREE.Group();
   private building: Promise<void> | null = null;
+  /** Object ids hidden in the viewport (editor-only; not saved in the level). */
+  readonly hidden = new Set<number>();
+  /** Object ids that can't be selected (editor-only). */
+  readonly locked = new Set<number>();
+  private wire = false;
 
   constructor() {
     this.group.name = "objects";
@@ -52,11 +57,12 @@ export class LevelView {
         const batch: Batch = { prefab, model, mesh, objects: list };
         list.forEach((objIndex, inst) => {
           this.where[objIndex] = { batch, instance: inst };
-          writeInstance(mesh, inst, level.objects[objIndex]!);
+          writeInstance(mesh, inst, level.objects[objIndex]!, this.hidden);
         });
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
         mesh.computeBoundingSphere();
+        (model.material as THREE.MeshStandardMaterial).wireframe = this.wire;
         this.batches.set(prefab, batch);
         this.group.add(mesh);
       }
@@ -71,7 +77,7 @@ export class LevelView {
     for (const i of indices) {
       const w = this.where[i];
       if (!w) continue;
-      writeInstance(w.batch.mesh, w.instance, level.objects[i]!);
+      writeInstance(w.batch.mesh, w.instance, level.objects[i]!, this.hidden);
       touched.add(w.batch);
     }
     for (const b of touched) {
@@ -81,14 +87,39 @@ export class LevelView {
     }
   }
 
-  /** Object index under the ray, or -1. */
-  pick(ray: THREE.Raycaster): { index: number; point: THREE.Vector3 } | null {
+  /** Nearest object under the ray, skipping hidden (and by default locked) objects and any in `exclude`. */
+  pick(ray: THREE.Raycaster, level?: Level, opts: { exclude?: Set<number>; includeLocked?: boolean } = {}):
+    { index: number; point: THREE.Vector3; normal: THREE.Vector3 | null } | null {
     const hits = ray.intersectObjects([...this.batches.values()].map((b) => b.mesh), false);
     for (const h of hits) {
       const b = this.batches.get(h.object.name);
-      if (b && h.instanceId !== undefined) return { index: b.objects[h.instanceId]!, point: h.point };
+      if (!b || h.instanceId === undefined) continue;
+      const index = b.objects[h.instanceId]!;
+      if (opts.exclude?.has(index)) continue;
+      const id = level?.objects[index]?.id;
+      if (id !== undefined && (this.hidden.has(id) || (!opts.includeLocked && this.locked.has(id)))) continue;
+      let normal: THREE.Vector3 | null = null;
+      if (h.face) {
+        const m = new THREE.Matrix4();
+        b.mesh.getMatrixAt(h.instanceId, m);
+        normal = h.face.normal.clone().transformDirection(m).normalize();
+      }
+      return { index, point: h.point, normal };
     }
     return null;
+  }
+
+  /** The model's own bounding box (before position/rotation/scale). */
+  localBox(prefab: string): THREE.Box3 | null {
+    return this.batches.get(prefab)?.model.geometry.boundingBox ?? null;
+  }
+
+  isHidden(level: Level, i: number): boolean { return this.hidden.has(level.objects[i]?.id ?? NaN); }
+  isLocked(level: Level, i: number): boolean { return this.locked.has(level.objects[i]?.id ?? NaN); }
+
+  setWireframe(on: boolean): void {
+    this.wire = on;
+    for (const b of this.batches.values()) (b.model.material as THREE.MeshStandardMaterial).wireframe = on;
   }
 
   /** World-space oriented box corners of an object (for highlight and box select). */
@@ -140,8 +171,9 @@ export function composeMatrix(o: LevelObject, out: THREE.Matrix4): THREE.Matrix4
   return out.compose(toThreePos(o.position, _p), toThreeQuat(o.rotation, _q).normalize(), _s.set(o.scale[0], o.scale[1], o.scale[2]));
 }
 
-function writeInstance(mesh: THREE.InstancedMesh, inst: number, o: LevelObject): void {
-  mesh.setMatrixAt(inst, composeMatrix(o, _m));
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+function writeInstance(mesh: THREE.InstancedMesh, inst: number, o: LevelObject, hidden?: Set<number>): void {
+  mesh.setMatrixAt(inst, hidden?.has(o.id) ? ZERO : composeMatrix(o, _m));
   if (o.color) _c.setRGB(o.color[0], o.color[1], o.color[2], THREE.SRGBColorSpace);
   else _c.setRGB(1, 1, 1);
   mesh.setColorAt(inst, _c);

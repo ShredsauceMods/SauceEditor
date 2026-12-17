@@ -9,7 +9,13 @@ A standalone level editor for [Shredsauce](https://shredsauce.com/), plus the to
 2. **Install the helper extension** (needed for Test in game): download `SauceEditor-extension.zip` from the same page and unzip it.
    Open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, click **Load unpacked**, and pick the unzipped folder.
 3. **Get a level into the editor:** open Shredsauce, open one of your levels and save it. The helper captures it. Click the helper's icon, then **Download** on that capture, and open the zip in Sauce Editor (or drag it onto the window).
-4. **Edit.** Blender-style keys: `G`/`R`/`S` move, rotate, scale, then `X`/`Y`/`Z` to lock an axis and type a number; `Shift+D` duplicate; `Del` delete; `Ctrl+Z` undo. Click an object in the left panel, then click in the level to place it.
+4. **Edit.** Pick **Blender keys** or **Unity keys** (top right).
+   - Mouse: choose Move / Rotate / Scale in the viewport bar and drag the gizmo. Its axes match the game's.
+   - Keyboard (Blender): `G`/`R`/`S`, then `X`/`Y`/`Z` (press twice for the object's own axis), type a number, `Enter`. Unity: `Q`/`W`/`E`/`R` switch tools.
+   - **Snap** (toggle, or hold `Ctrl` to flip it): Grid steps, Corners (lines objects up corner-to-corner and edge-to-edge), or Surface (drops objects onto whatever's under the cursor, optionally tilted to it).
+   - Global/Local axes and Median/Individual pivot are in the viewport bar. `End` drops objects to the ground; the properties panel aligns and spreads several objects.
+   - The **Outliner** tab lists every object by type, with search, hide and lock. `H` hides, `Shift+H` shows only the selection, `Alt+H` shows everything.
+   - `Ctrl+C`/`Ctrl+V` copy and paste (also between levels), `Ctrl+D` duplicates, `Shift+G` selects every object of the same type. The **Edit** menu lists all of it.
 5. **Test in game:**
    - In the helper's page, under **Test slot**, pick one of your levels (a throwaway one is best) and tick **Use test slot**.
    - In Sauce Editor, click **Test in game**.

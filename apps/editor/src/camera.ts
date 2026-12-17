@@ -1,13 +1,18 @@
 import * as THREE from "three";
+import { settings } from "./settings";
 
 /**
- * Blender-style navigation, plus fly mode for big levels:
- *  middle drag (or Alt+left) orbit · Shift+middle pan · wheel zoom · right-drag + WASD/QE fly · numpad 1/3/7 views.
+ * Viewport navigation, following the chosen keymap:
+ *  Blender: middle drag orbit · Shift+middle pan · Ctrl+middle zoom · Alt+left orbit (no middle button)
+ *  Unity:   Alt+left orbit · middle drag pan · Alt+right zoom
+ *  Both:    wheel zooms toward the cursor · right-drag + WASD/QE flies · numpad views
  */
 export class CameraRig {
   target = new THREE.Vector3(0, 380, -900);
   private spherical = new THREE.Spherical(160, 1.05, Math.PI);
-  private dragging: "orbit" | "pan" | "fly" | null = null;
+  private dragging: "orbit" | "pan" | "zoom" | "fly" | null = null;
+  /** Point under the cursor, for zooming toward it. Set by the editor. */
+  pickPoint: ((clientX: number, clientY: number) => THREE.Vector3 | null) | null = null;
   private last = new THREE.Vector2();
   private keys = new Set<string>();
   private flyYaw = 0;
@@ -28,8 +33,13 @@ export class CameraRig {
   get busy(): boolean { return this.dragging !== null; }
 
   private onDown = (e: PointerEvent) => {
-    if (e.button === 1 || (e.button === 0 && e.altKey)) {
-      this.dragging = e.shiftKey ? "pan" : "orbit";
+    const unity = settings.keymap === "unity";
+    if (e.button === 0 && e.altKey) {
+      this.dragging = "orbit";
+    } else if (e.button === 1) {
+      this.dragging = unity ? "pan" : e.shiftKey ? "pan" : e.ctrlKey ? "zoom" : "orbit";
+    } else if (e.button === 2 && e.altKey) {
+      this.dragging = "zoom";
     } else if (e.button === 2) {
       this.dragging = "fly";
       const dir = new THREE.Vector3();
@@ -56,6 +66,9 @@ export class CameraRig {
       const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrix, 1);
       this.target.addScaledVector(right, -dx * scale).addScaledVector(up, dy * scale);
       this.apply();
+    } else if (this.dragging === "zoom") {
+      this.spherical.radius = THREE.MathUtils.clamp(this.spherical.radius * Math.exp((dy - dx) * 0.005), 1, 6000);
+      this.apply();
     } else if (this.dragging === "fly") {
       this.flyYaw -= dx * 0.003;
       this.flyPitch = THREE.MathUtils.clamp(this.flyPitch - dy * 0.003, -1.5, 1.5);
@@ -79,7 +92,13 @@ export class CameraRig {
       this.flySpeed = THREE.MathUtils.clamp(this.flySpeed * (e.deltaY < 0 ? 1.2 : 1 / 1.2), 5, 1000);
       return;
     }
-    this.spherical.radius = THREE.MathUtils.clamp(this.spherical.radius * (e.deltaY < 0 ? 0.88 : 1 / 0.88), 1, 6000);
+    const zoomIn = e.deltaY < 0;
+    const f = zoomIn ? 0.85 : 1 / 0.85;
+    if (zoomIn && this.pickPoint) {
+      const p = this.pickPoint(e.clientX, e.clientY);
+      if (p) this.target.lerp(p, 1 - f); // zoom toward what's under the cursor
+    }
+    this.spherical.radius = THREE.MathUtils.clamp(this.spherical.radius * f, 1, 6000);
     this.apply();
   };
 
@@ -107,6 +126,14 @@ export class CameraRig {
     const map = { front: [Math.PI / 2, Math.PI], back: [Math.PI / 2, 0], right: [Math.PI / 2, -Math.PI / 2], left: [Math.PI / 2, Math.PI / 2], top: [0.001, Math.PI], bottom: [Math.PI - 0.001, Math.PI] } as const;
     const [phi, theta] = map[which];
     this.spherical.phi = phi; this.spherical.theta = theta;
+    this.apply();
+  }
+
+  /** Look at the target from the side `dir` points to (three.js space). */
+  viewFromDir(dir: THREE.Vector3): void {
+    const s = new THREE.Spherical().setFromVector3(dir.clone().normalize());
+    this.spherical.phi = THREE.MathUtils.clamp(s.phi, 0.001, Math.PI - 0.001);
+    this.spherical.theta = s.theta;
     this.apply();
   }
 
