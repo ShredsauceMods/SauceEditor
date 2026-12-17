@@ -14,6 +14,9 @@ A standalone level editor for [Shredsauce](https://shredsauce.com/), plus the to
    - Keyboard (Blender): `G`/`R`/`S`, then `X`/`Y`/`Z` (press twice for the object's own axis), type a number, `Enter`. Unity: `Q`/`W`/`E`/`R` switch tools.
    - **Snap** (toggle, or hold `Ctrl` to flip it): Grid steps, Corners (lines objects up corner-to-corner and edge-to-edge), or Surface (drops objects onto whatever's under the cursor, optionally tilted to it).
    - Global/Local axes and Median/Individual pivot are in the viewport bar. `End` drops objects to the ground; the properties panel aligns and spreads several objects.
+   - **Face** tool (`Tab`) for the cube and concrete blocks: click a face and drag it to stretch the block, or press `E` to extrude a new block off that face (press `E` again to keep going). Type a number while dragging for an exact length.
+   - **Cut** tool (`Ctrl+R`): hover a block, use the wheel or `+`/`-` for more cuts, click to cut. With one cut, move the mouse to slide it and click again. The pieces become separate blocks you can move, extrude or color.
+   - These work on whole blocks because a Shredsauce level can only hold the game's own objects; each extruded or cut piece counts as one object.
    - The **Outliner** tab lists every object by type, with search, hide and lock. `H` hides, `Shift+H` shows only the selection, `Alt+H` shows everything.
    - `Ctrl+C`/`Ctrl+V` copy and paste (also between levels), `Ctrl+D` duplicates, `Shift+G` selects every object of the same type. The **Edit** menu lists all of it.
 5. **Test in game:**

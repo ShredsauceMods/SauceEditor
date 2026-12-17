@@ -1,7 +1,7 @@
 // Editor preferences, remembered between sessions.
 
 export type Keymap = "blender" | "unity";
-export type Tool = "select" | "move" | "rotate" | "scale";
+export type Tool = "select" | "move" | "rotate" | "scale" | "face" | "cut";
 export type SnapMode = "grid" | "surface" | "points";
 
 export interface Settings {

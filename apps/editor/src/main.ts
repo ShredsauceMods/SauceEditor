@@ -15,6 +15,7 @@ import { Gizmo } from "./gizmo";
 import { PointSnapper, snapPointsOfBox, stepSnap } from "./snapping";
 import { Outliner } from "./outliner";
 import { ViewWidget } from "./viewWidget";
+import { FaceOverlay, slab, lengthAlong, faceAt, faceCorners, faceNormal, cutRing, cutAxisFromHover, type Face } from "./faceTools";
 
 // ---------- DOM ----------
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -66,6 +67,8 @@ snapMarker.visible = false;
 scene.add(snapMarker);
 
 const gizmo = new Gizmo(camera, canvas, scene);
+const faceOverlay = new FaceOverlay();
+scene.add(faceOverlay.group);
 const widget = new ViewWidget($("viewWidget"), (dir) => rig.viewFromDir(dir));
 
 function resize(): void {
@@ -226,6 +229,7 @@ function afterSelection(): void {
   renderProps();
   refreshTop();
   outliner.refresh(level, view, selected);
+  if (settings.tool === "face" || settings.tool === "cut") drawFaceOverlay();
 }
 
 let boxStart: THREE.Vector2 | null = null;
@@ -238,10 +242,13 @@ canvas.addEventListener("pointerdown", (e) => {
   if (modal) { confirmModal(); return; }
   if (gizmo.busy) return;
   if (armedPrefab) { placeAt(e); return; }
+  if (settings.tool === "face" || settings.tool === "cut") { faceToolDown(e); return; }
   boxStart = new THREE.Vector2(e.clientX, e.clientY);
 });
 window.addEventListener("pointermove", (e) => {
   if (modal) { updateModal(e); return; }
+  if (faceModal) { updateFaceModal(e); return; }
+  if (settings.tool === "face" || settings.tool === "cut") { faceToolMove(e); return; }
   if (!boxStart) return;
   const x = Math.min(boxStart.x, e.clientX), y = Math.min(boxStart.y, e.clientY);
   const w = Math.abs(e.clientX - boxStart.x), h = Math.abs(e.clientY - boxStart.y);
@@ -464,7 +471,7 @@ function placeGizmo(): void {
   gizmo.setMode(mode);
   gizmo.setSpace(settings.orientation === "local" ? "local" : "world");
   applyGizmoSnap();
-  if (!level || !selected.size || modal) { gizmo.place(null, new THREE.Quaternion()); return; }
+  if (!level || !selected.size || modal || faceModal) { gizmo.place(null, new THREE.Quaternion()); return; }
   const pivot = new THREE.Vector3();
   for (const i of selected) pivot.add(toThreePos(level.objects[i]!.position));
   pivot.multiplyScalar(1 / selected.size);
@@ -692,6 +699,7 @@ function undo(redo = false): void {
   const s = redo ? history.redo(level.objects) : history.undo(level.objects);
   if (!s) return;
   level.objects = s.objects;
+  faceSel = null; faceHover = null; cutSlide = null;
   for (const i of [...selected]) if (i >= level.objects.length) selected.delete(i);
   view.rebuild(level).then(afterSelection);
   markDirty();
@@ -802,7 +810,16 @@ function frameIndices(idx: number[]): void {
 }
 function frameSelection(): void { if (level) frameIndices(selected.size ? [...selected] : level.objects.map((_, i) => i)); }
 
-function setTool(t: Tool): void { settings.tool = t; saveSettings(); syncToolbar(); placeGizmo(); }
+let lastObjectTool: Tool = "move";
+function setTool(t: Tool): void {
+  if (t !== "face" && t !== "cut") lastObjectTool = t;
+  if (faceModal) cancelFaceModal();
+  cutSlide = null; faceHover = null;
+  if (t !== "face") faceSel = null;
+  settings.tool = t; saveSettings(); syncToolbar(); placeGizmo(); drawFaceOverlay();
+  if (t === "face") status("Face: click a face of a cube or concrete block, then drag it, or press E to extrude a new block. Type a number while dragging.");
+  else if (t === "cut") status("Loop cut: hover a cube or concrete block. Wheel for more cuts, click to cut. With one cut, move to slide it, click again to confirm.");
+}
 function toggleWire(): void {
   settings.wireframe = !settings.wireframe; saveSettings();
   view.setWireframe(settings.wireframe);
@@ -810,6 +827,243 @@ function toggleWire(): void {
   syncToolbar();
 }
 function toggleSnap(): void { settings.snap.enabled = !settings.snap.enabled; saveSettings(); syncToolbar(); applyGizmoSnap(); }
+
+
+// ---------- face tools: extrude and loop cut (box primitives) ----------
+let faceSel: Face | null = null;
+let faceHover: (Face & { local: THREE.Vector3 }) | null = null;
+let cutCount = 1;
+let cutSlide: { index: number; axis: number; t: number } | null = null;
+let faceDown: { x: number; y: number; face: Face } | null = null;
+
+interface FaceModal {
+  kind: "pull" | "extrude";
+  face: Face; // face of the object being stretched (pull) or of the original (extrude)
+  target: number; // index of the object being changed (pull: the object; extrude: the new block, at 0)
+  orig: LevelObject; // object as it was (pull) / the original block (extrude)
+  before: LevelObject[];
+  startMouse: THREE.Vector2;
+  typed: string;
+  center: THREE.Vector3;
+  normal: THREE.Vector3;
+  ready: boolean;
+  fromDrag: boolean;
+}
+let faceModal: FaceModal | null = null;
+
+const isBox = (prefab: string) => getManifest()?.prefabs[prefab]?.group === "Primitives";
+
+function hoverFace(e: { clientX: number; clientY: number }): (Face & { local: THREE.Vector3 }) | null {
+  if (!level) return null;
+  const hit = view.pick(rayFrom(e), level);
+  if (!hit) return null;
+  const o = level.objects[hit.index]!;
+  const box = view.localBox(o.prefab);
+  if (!box || !isBox(o.prefab)) { status(`${displayName(o.prefab)} isn't a box: face tools work on the cube and the concrete blocks.`); return null; }
+  const f = faceAt(o, box, hit.point);
+  return { index: hit.index, axis: f.axis, sign: f.sign, local: f.local };
+}
+
+function drawFaceOverlay(): void {
+  if (!level) { faceOverlay.clear(); return; }
+  const quad = (f: Face | null) => {
+    if (!f) return null;
+    const o = level!.objects[f.index]; const box = o && view.localBox(o.prefab);
+    return o && box ? faceCorners(o, box, f.axis, f.sign) : null;
+  };
+  faceOverlay.selected(settings.tool === "face" ? quad(faceSel) : null);
+  faceOverlay.hover(settings.tool === "face" && faceHover && !faceModal ? quad(faceHover) : null);
+  let rings: THREE.Vector3[][] = [];
+  if (settings.tool === "cut") {
+    const src = cutSlide ?? (faceHover ? { index: faceHover.index, axis: cutAxisFromHover(level.objects[faceHover.index]!, view.localBox(level.objects[faceHover.index]!.prefab)!, faceHover.axis, faceHover.local), t: -1 } : null);
+    if (src) {
+      const o = level.objects[src.index]!; const box = view.localBox(o.prefab)!;
+      const ts = src.t >= 0 ? [src.t] : Array.from({ length: cutCount }, (_, k) => (k + 1) / (cutCount + 1));
+      rings = ts.map((t) => cutRing(o, box, src.axis, t));
+    }
+  }
+  faceOverlay.showRings(rings);
+}
+
+function faceToolMove(e?: PointerEvent): void {
+  if (!level) return;
+  const ev = e ?? { clientX: lastMouse.x, clientY: lastMouse.y };
+  if (cutSlide) {
+    const o = level.objects[cutSlide.index]!; const box = view.localBox(o.prefab)!;
+    const a = toScreen(cutRing(o, box, cutSlide.axis, 0).reduce((s, p) => s.add(p), new THREE.Vector3()).multiplyScalar(0.25));
+    const b = toScreen(cutRing(o, box, cutSlide.axis, 1).reduce((s, p) => s.add(p), new THREE.Vector3()).multiplyScalar(0.25));
+    const ab = b.clone().sub(a);
+    let t = ab.lengthSq() > 1 ? new THREE.Vector2(ev.clientX, ev.clientY).sub(a).dot(ab) / ab.lengthSq() : 0.5;
+    t = Math.min(0.98, Math.max(0.02, t));
+    if (snapping() && settings.snap.mode === "grid") {
+      const L = lengthAlong(o, box, cutSlide.axis);
+      const step = settings.snap.move / Math.max(1e-6, L);
+      if (step < 0.5) t = Math.min(1 - step, Math.max(step, Math.round(t / step) * step));
+    }
+    cutSlide.t = t;
+    const L = lengthAlong(o, box, cutSlide.axis);
+    hint(`Loop cut at ${fmt(t * L)} of ${fmt(L)} (${Math.round(t * 100)}%)  ·  click to cut · Esc cancel · Ctrl flips grid snap`);
+  } else {
+    if (faceDown && e && Math.hypot(e.clientX - faceDown.x, e.clientY - faceDown.y) > 4) {
+      faceSel = faceDown.face;
+      const start = new THREE.Vector2(faceDown.x, faceDown.y);
+      faceDown = null;
+      startFaceModal("pull", start);
+      return;
+    }
+    faceHover = hoverFace(ev);
+    if (settings.tool === "cut" && faceHover) hint(`${cutCount} cut${cutCount > 1 ? "s" : ""}  ·  wheel or +/- for more · click to cut`);
+    else if (!faceModal) hint(null);
+  }
+  drawFaceOverlay();
+}
+
+function faceToolDown(e: PointerEvent): void {
+  if (!level) return;
+  if (faceModal) { confirmFaceModal(); return; }
+  if (settings.tool === "cut") {
+    if (cutSlide) { applyCut(cutSlide.index, cutSlide.axis, [cutSlide.t]); cutSlide = null; hint(null); return; }
+    const f = hoverFace(e);
+    if (!f) return;
+    const o = level.objects[f.index]!;
+    const axis = cutAxisFromHover(o, view.localBox(o.prefab)!, f.axis, f.local);
+    if (cutCount === 1) { cutSlide = { index: f.index, axis, t: 0.5 }; faceToolMove(e); }
+    else applyCut(f.index, axis, Array.from({ length: cutCount }, (_, k) => (k + 1) / (cutCount + 1)));
+    return;
+  }
+  const f = hoverFace(e);
+  if (!f) { faceSel = null; drawFaceOverlay(); return; }
+  faceSel = { index: f.index, axis: f.axis, sign: f.sign };
+  faceDown = { x: e.clientX, y: e.clientY, face: faceSel };
+  setSelection([f.index]);
+  drawFaceOverlay();
+}
+window.addEventListener("pointerup", () => { faceDown = null; if (faceModal?.fromDrag) confirmFaceModal(); });
+
+// Wheel changes the number of cuts while hovering a box with the Cut tool (instead of zooming).
+canvas.addEventListener("wheel", (e) => {
+  if (settings.tool !== "cut" || !faceHover || cutSlide) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  cutCount = Math.max(1, Math.min(32, cutCount + (e.deltaY < 0 ? 1 : -1)));
+  faceToolMove();
+}, { capture: true, passive: false });
+
+function applyCut(index: number, axis: number, ts: number[]): void {
+  if (!level) return;
+  const o = level.objects[index]!;
+  const box = view.localBox(o.prefab);
+  if (!box) return;
+  history.push(`Loop cut ×${ts.length}`, level.objects);
+  const bounds = [0, ...ts.slice().sort((a, b) => a - b), 1];
+  const ids = new Set(level.objects.map((x) => x.id));
+  const pieces = bounds.slice(0, -1).map((t0, k) => {
+    const p = slab(o, box, axis, t0, bounds[k + 1]!);
+    if (k > 0) { p.id = newObjectId(level!, ids); ids.add(p.id); }
+    return p;
+  });
+  level.objects.splice(index, 1, ...pieces);
+  selected.clear();
+  pieces.forEach((_, k) => selected.add(index + k));
+  faceHover = null; faceSel = null;
+  view.rebuild(level).then(() => { afterSelection(); drawFaceOverlay(); });
+  markDirty();
+  status(`Cut ${displayName(o.prefab)} into ${pieces.length} pieces (each is its own object: move, extrude or color them separately).`);
+}
+
+function startFaceModal(kind: "pull" | "extrude", startMouse?: THREE.Vector2): void {
+  if (!level) return;
+  const face = faceSel ?? (faceHover ? { index: faceHover.index, axis: faceHover.axis, sign: faceHover.sign } : null);
+  if (!face) { status("Click a face of a cube or concrete block first."); return; }
+  const o = level.objects[face.index]!;
+  const box = view.localBox(o.prefab);
+  if (!box) return;
+  const before = clone(level.objects);
+  let target = face.index;
+  const orig = clone([o])[0]!;
+  if (kind === "extrude") {
+    const fresh = slab(o, box, face.axis, face.sign > 0 ? 1 : -0.001, face.sign > 0 ? 1.001 : 0);
+    fresh.id = newObjectId(level);
+    level.objects.unshift(fresh);
+    face.index += 1; // the original moved down one place
+    target = 0;
+    selected.clear(); selected.add(0);
+  }
+  const corners = faceCorners(orig, box, face.axis, face.sign);
+  faceModal = {
+    kind, face: { ...face }, target, orig, before,
+    startMouse: (startMouse ?? lastMouse).clone(), typed: "",
+    center: corners.reduce((s, p) => s.add(p), new THREE.Vector3()).multiplyScalar(0.25),
+    normal: faceNormal(orig, face.axis, face.sign),
+    ready: kind !== "extrude",
+    fromDrag: !!startMouse,
+  };
+  faceSel = face;
+  placeGizmo();
+  const go = () => { if (faceModal) { faceModal.ready = true; updateFaceModal(); } };
+  if (kind === "extrude") view.rebuild(level).then(go); else go();
+}
+
+function updateFaceModal(e?: PointerEvent): void {
+  if (!faceModal || !level) return;
+  const fm = faceModal;
+  if (!fm.ready) return;
+  const box = view.localBox(fm.orig.prefab);
+  if (!box) return;
+  const mouse = e ? new THREE.Vector2(e.clientX, e.clientY) : lastMouse.clone();
+  const L = lengthAlong(fm.orig, box, fm.face.axis);
+  const typed = fm.typed !== "" && fm.typed !== "-" && fm.typed !== "." ? parseFloat(fm.typed) : null;
+  let d: number;
+  if (typed !== null) d = typed;
+  else {
+    const s = toScreen(fm.center.clone().add(fm.normal)).sub(toScreen(fm.center));
+    d = s.lengthSq() > 1e-6 ? mouse.clone().sub(fm.startMouse).dot(s) / s.lengthSq() : 0;
+    if (snapping()) d = stepSnap(d, settings.snap.move);
+  }
+  const k = fm.face.axis;
+  if (fm.kind === "pull") {
+    d = Math.max(d, -L + 0.01);
+    const r = d / L;
+    level.objects[fm.target] = slab(fm.orig, box, k, fm.face.sign > 0 ? 0 : -r, fm.face.sign > 0 ? 1 + r : 1);
+    level.objects[fm.target]!.id = fm.orig.id;
+  } else {
+    d = Math.max(d, 0.01);
+    const r = d / L;
+    const id = level.objects[0]!.id;
+    level.objects[0] = slab(fm.orig, box, k, fm.face.sign > 0 ? 1 : -r, fm.face.sign > 0 ? 1 + r : 0);
+    level.objects[0]!.id = id;
+  }
+  view.update(level, [fm.target]);
+  view.showSelection(level, selected);
+  faceSel = fm.kind === "pull" ? { index: fm.target, axis: k, sign: fm.face.sign } : { index: 0, axis: k, sign: fm.face.sign };
+  drawFaceOverlay();
+  scheduleProps();
+  const len = fm.kind === "pull" ? L + d : d;
+  hint(`${fm.kind === "pull" ? "Move face" : "Extrude"} ${fmt(d)}${fm.typed ? `   [${fm.typed}]` : ""}  ·  new length ${fmt(len)}  ·  type a value · Ctrl flips grid snap · Enter/click OK · Esc cancel`);
+}
+
+function confirmFaceModal(): void {
+  if (!faceModal || !level) return;
+  const fm = faceModal;
+  faceModal = null;
+  history.push(fm.kind === "pull" ? "Move face" : "Extrude", fm.before);
+  hint(null);
+  markDirty();
+  afterSelection();
+  drawFaceOverlay();
+  status(fm.kind === "extrude" ? "Extruded a new block. Press E again to keep extruding from its end." : "Face moved.");
+}
+
+function cancelFaceModal(): void {
+  if (!faceModal || !level) return;
+  const fm = faceModal;
+  faceModal = null;
+  level.objects = fm.before;
+  faceSel = { index: fm.kind === "extrude" ? fm.face.index - 1 : fm.face.index, axis: fm.face.axis, sign: fm.face.sign };
+  selected.clear(); selected.add(faceSel.index);
+  hint(null);
+  view.rebuild(level).then(() => { afterSelection(); drawFaceOverlay(); });
+}
 
 // ---------- keyboard ----------
 window.addEventListener("keydown", (e) => {
@@ -850,6 +1104,25 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (gizmo.dragging) return;
+
+  if (faceModal) {
+    e.preventDefault();
+    if (k === "Escape") cancelFaceModal();
+    else if (k === "Enter" || k === "NumpadEnter" || k === "Space") confirmFaceModal();
+    else if (k === "Backspace") { faceModal.typed = faceModal.typed.slice(0, -1); updateFaceModal(); }
+    else if (/^[0-9]$/.test(e.key) || e.key === "." || (e.key === "-" && faceModal.typed === "")) { faceModal.typed += e.key; updateFaceModal(); }
+    return;
+  }
+  if (k === "Tab") { e.preventDefault(); setTool(settings.tool === "face" ? lastObjectTool : "face"); return; }
+  if (ctrl && k === "KeyR") { e.preventDefault(); setTool("cut"); return; }
+  if (settings.tool === "face" && k === "KeyE" && !ctrl) { e.preventDefault(); startFaceModal("extrude"); return; }
+  if (settings.tool === "face" && k === "KeyG" && !ctrl && !e.shiftKey) { e.preventDefault(); startFaceModal("pull"); return; }
+  if ((settings.tool === "face" || settings.tool === "cut") && k === "Escape") {
+    if (cutSlide) { cutSlide = null; drawFaceOverlay(); return; }
+    if (faceSel) { faceSel = null; drawFaceOverlay(); return; }
+    setTool(lastObjectTool); return;
+  }
+  if (settings.tool === "cut" && (e.key === "+" || e.key === "=" || e.key === "-")) { cutCount = Math.max(1, Math.min(32, cutCount + (e.key === "-" ? -1 : 1))); faceToolMove(); return; }
 
   if (ctrl && k === "KeyC") { e.preventDefault(); return copySelection(); }
   if (ctrl && k === "KeyV") { e.preventDefault(); return paste(); }
@@ -1039,6 +1312,7 @@ function renderKeys(): void {
     `${k("End")} drop to ground · ${k("Shift+G")} select same type`,
     `Alt+left orbit · middle pan · Alt+right zoom · wheel zooms to cursor`,
     `Right-drag + ${k("W")}${k("A")}${k("S")}${k("D")} fly · ${k("Ctrl")} flips snapping`,
+    `${k("Tab")} face tool: drag a face · ${k("E")} extrude · ${k("Ctrl+R")} loop cut (wheel: more cuts)`,
   ] : [
     `${k("G")} move ${k("R")} rotate ${k("S")} scale, then ${k("X")}/${k("Y")}/${k("Z")} (twice: local), type a value, ${k("Enter")}`,
     `${k("Shift+D")} duplicate · ${k("X")}/${k("Del")} delete · ${k("F")} frame`,
@@ -1047,6 +1321,7 @@ function renderKeys(): void {
     `${k("H")} hide · ${k("Shift+H")} isolate · ${k("Alt+H")} show all`,
     `Middle orbit · Shift+middle pan · Ctrl+middle zoom · Alt+left orbit`,
     `Right-drag + ${k("W")}${k("A")}${k("S")}${k("D")} fly · ${k("Ctrl")} flips snapping · numpad views`,
+    `${k("Tab")} face tool: drag a face · ${k("E")} extrude · ${k("Ctrl+R")} loop cut (wheel: more cuts)`,
   ];
   document.querySelector(".keys")!.innerHTML = lines.map((l) => `<div>${l}</div>`).join("");
 }
@@ -1187,4 +1462,6 @@ renderLevelPanel();
   align, distribute, dropToGround, copySelection, paste, isolate, unhideAll, selectSimilar,
   view: (v: "front" | "top") => rig.view(v),
   hidden: () => [...view.hidden],
+  faceState: () => ({ faceSel, cutCount, cutSlide, faceModal: faceModal ? faceModal.kind : null }),
+  corners: (i: number) => (level ? view.corners(level, i).map((p) => fromThreePos(p)) : null),
 };
