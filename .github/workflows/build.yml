@@ -1,0 +1,109 @@
+name: Build
+
+# Every push to main builds the Windows .exe (plus macOS and Linux) and updates the
+# "Latest build" pre-release, so testers always download from the same page.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      - run: npm test --workspace @sauce/format
+      - run: npm run typecheck --workspace @sauce/editor
+
+  desktop:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+          - os: macos-latest
+            name: macos
+          - os: ubuntu-22.04
+            name: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: "apps/editor/src-tauri -> target" }
+      - name: Linux build libraries
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+      - run: npm ci
+      - name: Build app
+        run: npm run tauri --workspace @sauce/editor -- build
+      - name: Collect files
+        shell: bash
+        run: |
+          mkdir -p out
+          T=apps/editor/src-tauri/target/release
+          if [ "${{ matrix.name }}" = windows ]; then
+            cp "$T/sauce-editor.exe" "out/SauceEditor.exe"
+            cp $T/bundle/nsis/*.exe "out/SauceEditor-setup.exe" || true
+          elif [ "${{ matrix.name }}" = macos ]; then
+            cp $T/bundle/dmg/*.dmg out/SauceEditor-mac.dmg || true
+          else
+            cp $T/bundle/appimage/*.AppImage out/SauceEditor-linux.AppImage || true
+            cp $T/bundle/deb/*.deb out/SauceEditor-linux.deb || true
+          fi
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sauce-editor-${{ matrix.name }}
+          path: out/*
+
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd capture-extension && zip -r ../SauceEditor-extension.zip . -x '*.DS_Store'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sauce-editor-extension
+          path: SauceEditor-extension.zip
+
+  release:
+    if: github.event_name != 'pull_request'
+    needs: [desktop, extension]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Update the "Latest build" page (main) or make a release (tags)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest-build' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest build' }}
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          make_latest: ${{ startsWith(github.ref, 'refs/tags/') }}
+          files: dist/*
+          body: |
+            **Windows:** download `SauceEditor.exe` and double-click it. No install needed.
+            The first time, Windows may say it protected your PC (the app isn't code-signed yet): click **More info → Run anyway**.
+
+            **Test in game** also needs the browser extension: unzip `SauceEditor-extension.zip`, open `chrome://extensions`, turn on Developer mode, click **Load unpacked** and pick the unzipped folder.
+
+            Built from ${{ github.sha }}.
