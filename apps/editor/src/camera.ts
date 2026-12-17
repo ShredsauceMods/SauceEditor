@@ -1,0 +1,132 @@
+import * as THREE from "three";
+
+/**
+ * Blender-style navigation, plus fly mode for big levels:
+ *  middle drag (or Alt+left) orbit · Shift+middle pan · wheel zoom · right-drag + WASD/QE fly · numpad 1/3/7 views.
+ */
+export class CameraRig {
+  target = new THREE.Vector3(0, 380, -900);
+  private spherical = new THREE.Spherical(160, 1.05, Math.PI);
+  private dragging: "orbit" | "pan" | "fly" | null = null;
+  private last = new THREE.Vector2();
+  private keys = new Set<string>();
+  private flyYaw = 0;
+  private flyPitch = 0;
+  flySpeed = 60;
+
+  constructor(readonly camera: THREE.PerspectiveCamera, private dom: HTMLElement) {
+    dom.addEventListener("pointerdown", this.onDown);
+    window.addEventListener("pointermove", this.onMove);
+    window.addEventListener("pointerup", this.onUp);
+    dom.addEventListener("wheel", this.onWheel, { passive: false });
+    dom.addEventListener("contextmenu", (e) => e.preventDefault());
+    window.addEventListener("keydown", (e) => { if (this.dragging === "fly") { this.keys.add(e.code); e.preventDefault(); } });
+    window.addEventListener("keyup", (e) => this.keys.delete(e.code));
+    this.apply();
+  }
+
+  get busy(): boolean { return this.dragging !== null; }
+
+  private onDown = (e: PointerEvent) => {
+    if (e.button === 1 || (e.button === 0 && e.altKey)) {
+      this.dragging = e.shiftKey ? "pan" : "orbit";
+    } else if (e.button === 2) {
+      this.dragging = "fly";
+      const dir = new THREE.Vector3();
+      this.camera.getWorldDirection(dir);
+      this.flyYaw = Math.atan2(dir.x, dir.z);
+      this.flyPitch = Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1));
+    } else return;
+    this.last.set(e.clientX, e.clientY);
+    this.dom.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+
+  private onMove = (e: PointerEvent) => {
+    if (!this.dragging) return;
+    const dx = e.clientX - this.last.x, dy = e.clientY - this.last.y;
+    this.last.set(e.clientX, e.clientY);
+    if (this.dragging === "orbit") {
+      this.spherical.theta -= dx * 0.005;
+      this.spherical.phi = THREE.MathUtils.clamp(this.spherical.phi - dy * 0.005, 0.02, Math.PI - 0.02);
+      this.apply();
+    } else if (this.dragging === "pan") {
+      const scale = (this.spherical.radius * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * 2) / this.dom.clientHeight;
+      const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrix, 0);
+      const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrix, 1);
+      this.target.addScaledVector(right, -dx * scale).addScaledVector(up, dy * scale);
+      this.apply();
+    } else if (this.dragging === "fly") {
+      this.flyYaw -= dx * 0.003;
+      this.flyPitch = THREE.MathUtils.clamp(this.flyPitch - dy * 0.003, -1.5, 1.5);
+      const dir = new THREE.Vector3(Math.sin(this.flyYaw) * Math.cos(this.flyPitch), Math.sin(this.flyPitch), Math.cos(this.flyYaw) * Math.cos(this.flyPitch));
+      this.target.copy(this.camera.position).addScaledVector(dir, this.spherical.radius);
+      this.spherical.setFromVector3(this.camera.position.clone().sub(this.target));
+      this.apply();
+    }
+  };
+
+  private onUp = (e: PointerEvent) => {
+    if (!this.dragging) return;
+    this.dragging = null;
+    this.keys.clear();
+    try { this.dom.releasePointerCapture(e.pointerId); } catch {}
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    if (this.dragging === "fly") {
+      this.flySpeed = THREE.MathUtils.clamp(this.flySpeed * (e.deltaY < 0 ? 1.2 : 1 / 1.2), 5, 1000);
+      return;
+    }
+    this.spherical.radius = THREE.MathUtils.clamp(this.spherical.radius * (e.deltaY < 0 ? 0.88 : 1 / 0.88), 1, 6000);
+    this.apply();
+  };
+
+  /** Call every frame with seconds elapsed; moves the camera while flying. */
+  tick(dt: number): void {
+    if (this.dragging !== "fly" || !this.keys.size) return;
+    const fwd = new THREE.Vector3(); this.camera.getWorldDirection(fwd);
+    const right = new THREE.Vector3().crossVectors(fwd, this.camera.up).normalize();
+    const move = new THREE.Vector3();
+    if (this.keys.has("KeyW")) move.add(fwd);
+    if (this.keys.has("KeyS")) move.sub(fwd);
+    if (this.keys.has("KeyD")) move.add(right);
+    if (this.keys.has("KeyA")) move.sub(right);
+    if (this.keys.has("KeyE")) move.y += 1;
+    if (this.keys.has("KeyQ")) move.y -= 1;
+    if (!move.lengthSq()) return;
+    const speed = this.flySpeed * (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") ? 3 : 1);
+    move.normalize().multiplyScalar(speed * dt);
+    this.camera.position.add(move);
+    this.target.add(move);
+  }
+
+  /** Blender numpad views: 1 front, 3 side, 7 top; Ctrl for the opposite side. */
+  view(which: "front" | "back" | "right" | "left" | "top" | "bottom"): void {
+    const map = { front: [Math.PI / 2, Math.PI], back: [Math.PI / 2, 0], right: [Math.PI / 2, -Math.PI / 2], left: [Math.PI / 2, Math.PI / 2], top: [0.001, Math.PI], bottom: [Math.PI - 0.001, Math.PI] } as const;
+    const [phi, theta] = map[which];
+    this.spherical.phi = phi; this.spherical.theta = theta;
+    this.apply();
+  }
+
+  orbitTo(phi: number, theta: number): void {
+    this.spherical.phi = phi; this.spherical.theta = theta;
+    this.apply();
+  }
+
+  frame(center: THREE.Vector3, radius: number): void {
+    this.target.copy(center);
+    this.spherical.radius = Math.max(4, radius * 2.6);
+    this.apply();
+  }
+
+  private apply(): void {
+    if (this.dragging === "fly") {
+      this.camera.lookAt(this.target);
+      return;
+    }
+    this.camera.position.setFromSpherical(this.spherical).add(this.target);
+    this.camera.lookAt(this.target);
+  }
+}

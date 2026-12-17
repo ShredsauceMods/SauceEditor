@@ -1,0 +1,444 @@
+{
+ "status": "DRAFT: prefab paths confirmed from the game's saves (Dec 2026); mesh and texture matches are best guesses from names, sizes and icons.",
+ "coordinateNote": "Meshes are as exported; whether X is mirrored versus the game is not yet verified.",
+ "terrainTexturesGuess": [
+  "0039 Forest Floor_1.png",
+  "0287 Grass (Muddy)_1.png",
+  "0283 snow_pattern_1.png"
+ ],
+ "unplacedScenery": [
+  "0109 ScotsPine_1 (tree)",
+  "0162 Pine_NoSnow4_1 (tree)",
+  "0392 light_tower_* (3 parts)",
+  "0402 gnarsh_1 (figure on skis)",
+  "0253 reverse_sphere_1 (sky dome?)"
+ ],
+ "prefabs": [
+  {
+   "prefab": "Objects/Primitives/10x10x10 cube",
+   "catalogName": "10x10 cube",
+   "icon": "see textures/*/10x10 cube_1.png",
+   "meshes": [
+    "0277_0001_a6b633d75a8d9459eafc06f57548622e.assets/pCube1_1.obj"
+   ],
+   "texture": null,
+   "confidence": "high",
+   "evidence": "Exactly 10x10x10, centered; icon is a plain cube"
+  },
+  {
+   "prefab": "Objects/Primitives/1x1x1 concrete block",
+   "catalogName": "1x1x1 concrete block",
+   "icon": "see textures/*/1x1x1 concrete block_1.png",
+   "meshes": [
+    "0298_0001_b2810d0bbb0714165ade9b140cd036a8.assets/concrete_1x1x1_1.obj"
+   ],
+   "texture": null,
+   "confidence": "high",
+   "evidence": "Mesh name and 1x1x1 size"
+  },
+  {
+   "prefab": "Objects/Primitives/5x1x1 concrete block",
+   "catalogName": "5x1x1 concrete block",
+   "icon": "see textures/*/5x1x1 concrete block_1.png",
+   "meshes": [
+    "0298_0001_b2810d0bbb0714165ade9b140cd036a8.assets/concrete_5x1x1_2.obj"
+   ],
+   "texture": null,
+   "confidence": "high",
+   "evidence": "Mesh name; 1 wide, 1 tall, 5 long"
+  },
+  {
+   "prefab": "Objects/Primitives/10x1x2 concrete block",
+   "catalogName": "10x1x2 concrete block",
+   "icon": "see textures/*/10x1x2 concrete block_1.png",
+   "meshes": [
+    "0298_0001_b2810d0bbb0714165ade9b140cd036a8.assets/concrete_10x1x2_3.obj"
+   ],
+   "texture": null,
+   "confidence": "high",
+   "evidence": "Mesh name; 1 wide, 2 tall, 10 long"
+  },
+  {
+   "prefab": "Objects/Primitives/10x10x1 concrete block",
+   "catalogName": "10x10x1 concrete block",
+   "icon": "see textures/*/10x10x1 concrete block_1.png",
+   "meshes": [
+    "0298_0001_b2810d0bbb0714165ade9b140cd036a8.assets/concrete_10x10x1_4.obj"
+   ],
+   "texture": null,
+   "confidence": "high",
+   "evidence": "Mesh name; 10x1x10 slab"
+  },
+  {
+   "prefab": "Objects/Rails/Short flat rail",
+   "catalogName": "Short flat rail",
+   "icon": "see textures/*/Short flat rail_1.png",
+   "meshes": [
+    "0053_0001_1ee49fa4ba7bb486ea409058bec47180.assets/short_flat_1.obj"
+   ],
+   "texture": "0033_0001_1123d6c7414c9494e877571d38910c43.assets/flat_rail_1.png",
+   "confidence": "high",
+   "evidence": "Mesh name; U-shaped tube matches icon"
+  },
+  {
+   "prefab": "Objects/Rails/Long flat rail",
+   "catalogName": "Long flat rail",
+   "icon": "see textures/*/Long flat rail_1.png",
+   "meshes": [
+    "0387_0001_e1286c41a23f34dae8e9ad219b167bbb.assets/long_flat_1.obj"
+   ],
+   "texture": "0033_0001_1123d6c7414c9494e877571d38910c43.assets/flat_rail_1.png",
+   "confidence": "high",
+   "evidence": "Mesh name; twice the short rail's length"
+  },
+  {
+   "prefab": "Objects/Rails/Tube rainbow",
+   "catalogName": "Tube rainbow",
+   "icon": "see textures/*/Tube rainbow_1.png",
+   "meshes": [
+    "0051_0001_1e16beeee458a465fba35bb5b12e6802.assets/rainbow_1.obj"
+   ],
+   "texture": "0421_0001_f1e8c07136e9145b5926eb6532d22dc5.assets/rail_uv_4096_1.png",
+   "confidence": "high",
+   "evidence": "Arched tube matches icon; texture is a guess"
+  },
+  {
+   "prefab": "Objects/Rails/Tube dfd",
+   "catalogName": "Tube dfd",
+   "icon": "see textures/*/Tube dfd_1.png",
+   "meshes": [
+    "0084_0001_313e77dcade044a1e98986dbb6ba181b.assets/dfd_1.obj"
+   ],
+   "texture": "0421_0001_f1e8c07136e9145b5926eb6532d22dc5.assets/rail_uv_4096_1.png",
+   "confidence": "medium",
+   "evidence": "Tube built like the other tubes (same width); down-flat-down shape"
+  },
+  {
+   "prefab": "Objects/Rails/Tube battleship",
+   "catalogName": "Tube battleship",
+   "icon": "see textures/*/Tube battleship_1.png",
+   "meshes": [
+    "0103_0001_3b68e2c29762447d79f4f2a7b92927a8.assets/battleship_1.obj"
+   ],
+   "texture": "0421_0001_f1e8c07136e9145b5926eb6532d22dc5.assets/rail_uv_4096_1.png",
+   "confidence": "medium",
+   "evidence": "Tube built like the other tubes; up-flat-down shape"
+  },
+  {
+   "prefab": "Objects/Rails/Flat-down rail",
+   "catalogName": "Flat-down rail",
+   "icon": "see textures/*/Flat-down rail_1.png",
+   "meshes": [
+    "0258_0001_9a8f3b85fa1324caf8eca494759d094d.assets/fd_1.obj"
+   ],
+   "texture": "0421_0001_f1e8c07136e9145b5926eb6532d22dc5.assets/rail_uv_4096_1.png",
+   "confidence": "high",
+   "evidence": "Mesh name fd; shape matches icon"
+  },
+  {
+   "prefab": "Objects/Rails/Flat rail",
+   "catalogName": "Flat rail",
+   "icon": "see textures/*/Flat rail_1.png",
+   "meshes": [
+    "0230_0001_8cedcc92ec4184aed8ae24a402f836a4.assets/polySurface24_1.obj"
+   ],
+   "texture": "0033_0001_1123d6c7414c9494e877571d38910c43.assets/flat_rail_1.png",
+   "confidence": "medium",
+   "evidence": "Straight wooden rail on posts, matches icon"
+  },
+  {
+   "prefab": "Objects/Rails/Battleship",
+   "catalogName": "Battleship",
+   "icon": "see textures/*/Battleship_1.png",
+   "meshes": [
+    "0140_0001_5730354cc018442b9ac9c3bc5b40514f.assets/battleship_1.obj"
+   ],
+   "texture": "0374_0001_db1e39e86374649739500997606b9243.assets/battleship_1.png",
+   "confidence": "high",
+   "evidence": "Rail on posts, up-flat-down; name and texture match",
+   "remote": true
+  },
+  {
+   "prefab": "Objects/Rails/dfd rail",
+   "catalogName": "dfd rail",
+   "icon": "see textures/*/dfd rail_1.png",
+   "meshes": [
+    "0317_0001_be2f0a4db338e4d8ab2eeef305a6b6fa.assets/dfd_1.obj"
+   ],
+   "texture": "0144_0001_5a7988e4b402848d79c184e3f0e29899.assets/dfd_uv_snap_1.png",
+   "confidence": "medium",
+   "evidence": "Rail on posts, down-flat-down",
+   "remote": true
+  },
+  {
+   "prefab": "Objects/Rails/Box",
+   "catalogName": "Box",
+   "icon": "see textures/*/Box_1.png",
+   "meshes": [
+    "0009_0001_030fad2c0ec3a4543805bbbc7379dc41.assets/pCube1_1.obj"
+   ],
+   "texture": "0143_0001_ab0c74bd5bc7b4676bab58e7a15eaf3f.assets/box_1.png",
+   "confidence": "medium",
+   "evidence": "0.8 x 3 x 13.9 box; twice the small box's length",
+   "remote": true
+  },
+  {
+   "prefab": "Objects/Rails/Small box",
+   "catalogName": "Small box",
+   "icon": "see textures/*/Small box_1.png",
+   "meshes": [
+    "0371_0001_d93971424df8a4fe0b21429b249a7e8b.assets/pCube1_1.obj"
+   ],
+   "texture": "0356_0001_d22f9093afc89452fbe683db301dc108.assets/small_box_1.png",
+   "confidence": "medium",
+   "evidence": "0.8 x 3 x 7 box"
+  },
+  {
+   "prefab": "Objects/Rails/Small rail",
+   "catalogName": "Small rail",
+   "icon": "see textures/*/Small rail_1.png",
+   "meshes": [],
+   "texture": null,
+   "confidence": "missing",
+   "evidence": "No mesh found that matches the icon (short rail on two posts)"
+  },
+  {
+   "prefab": "Objects/Rails/Logo box",
+   "catalogName": "Logo box",
+   "icon": "see textures/*/Logo box_1.png",
+   "meshes": [
+    "0168_0001_6784dbd97a2ca45fd961fc55491a31e2.assets/iF3_box_1.obj"
+   ],
+   "texture": "0256_0001_99473eb98e1d546a3880dcdc864d8d53.assets/if3_tex_1.png",
+   "confidence": "high",
+   "evidence": "iF3 letters shape and texture"
+  },
+  {
+   "prefab": "Objects/Decoration/Stairs",
+   "catalogName": "Stairs",
+   "icon": "see textures/*/Stairs_1.png",
+   "meshes": [
+    "0153_0001_5f43e6d41dbf14037b79edbb062a0c93.assets/stairs_1.obj"
+   ],
+   "texture": "0020_0001_0bf1f92f37386433f9e079c29d755060.assets/Stairs_1.png",
+   "confidence": "high",
+   "evidence": "Mesh name"
+  },
+  {
+   "prefab": "Objects/Decoration/Orange fencing",
+   "catalogName": "Orange fencing",
+   "icon": "see textures/*/Orange fencing_1.png",
+   "meshes": [
+    "0066_0001_23f1d690f40c44796806aa8339c6c8f5.assets/orange_fencing_1.obj"
+   ],
+   "texture": "0115_0001_475fe5b5146eb407a828105ef5ee8f2f.assets/orange_fencing_1.png",
+   "confidence": "high",
+   "evidence": "Mesh and texture names",
+   "defaultScale": [
+    0.15,
+    2.23,
+    2.41
+   ]
+  },
+  {
+   "prefab": "Objects/Decoration/Banner flag",
+   "catalogName": "Banner flag",
+   "icon": "see textures/*/Banner flag_1.png",
+   "meshes": [
+    "0101_0001_39e28c0b2ec7247dab470b8bf990f455.assets/polySurface1_1.obj"
+   ],
+   "texture": "0403_0001_e8df6253300224e7f9949f7f910f209c.assets/banner flag_1.png",
+   "confidence": "medium",
+   "evidence": "Tall thin pole with a flag panel, matches icon"
+  },
+  {
+   "prefab": "Objects/PlayerStartPosition",
+   "catalogName": "PlayerStartPosition",
+   "icon": "see textures/*/PlayerStartPosition_1.png",
+   "meshes": [
+    "0229_0001_8c8574079311846709e0de4d4ca8a0bc.assets/pTorus1_1.obj",
+    "0221_0001_87c68ec4c3b864a49bf5bea2b479ef79.assets/Base_1.obj"
+   ],
+   "texture": null,
+   "confidence": "low",
+   "evidence": "Marker shape with a hole plus a small base, matches icon; pairing is a guess"
+  },
+  {
+   "prefab": "Objects/Decoration/Start gate",
+   "catalogName": "Start gate",
+   "icon": "see textures/*/Start gate_1.png",
+   "meshes": [
+    "0138_0001_556a2f900cfad42aaaf95af155f6f5e3.assets/polySurface1_1.obj"
+   ],
+   "texture": "0038_0001_17611c63681994d949c6adce8e93179b.assets/start_gate_1.png",
+   "confidence": "high",
+   "evidence": "Two posts and a beam, matches icon"
+  },
+  {
+   "prefab": "Objects/Jumps/Little jump",
+   "catalogName": "Little jump",
+   "icon": "see textures/*/Little jump_1.png",
+   "meshes": [
+    "0261_0001_9bdfbf8ce6cfe46fcab5974a4a291d37.assets/pCube1_1.obj"
+   ],
+   "texture": "0128_0001_4f0d2eae20031447e917c7c32f4be5c1.assets/little_jump_1.png",
+   "confidence": "low",
+   "evidence": "Remaining kicker mesh, 7.5 x 3.2 x 8 at scale 1"
+  },
+  {
+   "prefab": "Objects/Jumps/Big jump",
+   "catalogName": "Big jump",
+   "icon": "see textures/*/Big jump_1.png",
+   "meshes": [
+    "0405_0001_e95a07a40236b4093be6848fcb4661e2.assets/pCube1_1.obj"
+   ],
+   "texture": "0091_0001_34fdc9ea7dc294c4f90da985b4c4db95.assets/big_jump_1.png",
+   "confidence": "medium",
+   "evidence": "Game places it at scale 13.40 x 15.93 x 30.51; with the 1-unit kicker mesh that makes it 13.4 wide, the same width as Big kicky jump",
+   "defaultScale": [
+    13.4,
+    15.93,
+    30.51
+   ]
+  },
+  {
+   "prefab": "Objects/Jumps/Big kicky jump",
+   "catalogName": "Big kicky jump",
+   "icon": "see textures/*/Big kicky jump_1.png",
+   "meshes": [
+    "0213_0001_81f4cb686e85f487dacd3db8569304ce.assets/kicky_jump_1.obj"
+   ],
+   "texture": "0091_0001_34fdc9ea7dc294c4f90da985b4c4db95.assets/big_jump_1.png",
+   "confidence": "high",
+   "evidence": "Mesh name"
+  },
+  {
+   "prefab": "Objects/Pipe/Medium_qp",
+   "catalogName": "Medium qp",
+   "icon": "see textures/*/Medium qp_1.png",
+   "meshes": [
+    "0209_0001_7e5b9452a081a4225a7cda814254567c.assets/qp_medium_1.obj"
+   ],
+   "texture": "0146_0001_5d4bb318ba26041d385184306fe2d5ff.assets/qp_medium_1.png",
+   "confidence": "high",
+   "evidence": "Mesh name"
+  },
+  {
+   "prefab": "Objects/Landings/Medium landing",
+   "catalogName": "Medium landing",
+   "icon": "see textures/*/Medium landing_1.png",
+   "meshes": [
+    "0201_0001_7a9eb76a065da45648a745fd0afc814c.assets/medium_landing_1.obj"
+   ],
+   "texture": "0121_0001_4a75a6a57e4497646b4cb5ccafcbab08.assets/plywood_alternating_1.png",
+   "confidence": "high",
+   "evidence": "Mesh name; path confirmed from a save"
+  },
+  {
+   "prefab": "Objects/Landings/Big landing",
+   "catalogName": "Big landing",
+   "icon": "see textures/*/Big landing_1.png",
+   "meshes": [
+    "0007_0001_026170af082a74e4982eb978147530de.assets/big_landing_1.obj"
+   ],
+   "texture": "0121_0001_4a75a6a57e4497646b4cb5ccafcbab08.assets/plywood_alternating_1.png",
+   "confidence": "high",
+   "evidence": "Mesh name; path confirmed from a save"
+  },
+  {
+   "prefab": "Objects/Landings/Block landing",
+   "catalogName": "Block landing",
+   "icon": "see textures/*/Block landing_1.png",
+   "meshes": [
+    "0065_0001_230ea186475474d798076ac0a19b2594.assets/landing_1.obj"
+   ],
+   "texture": "0391_0001_e29ee640eadd086429c0d1e5114be46b.assets/plywood_1.png",
+   "confidence": "low",
+   "evidence": "Only landing mesh left; path confirmed from a save"
+  },
+  {
+   "prefab": "Objects/Pipe/Halfpipe",
+   "catalogName": "Halfpipe",
+   "icon": "see textures/*/Halfpipe_1.png",
+   "meshes": [
+    "0379_0001_decf37003cb5e42c78d0e6fadf31c593.assets/halfpipe1_1.obj"
+   ],
+   "texture": "0288_0001_adaac227e76914e37b25bab7544b228a.assets/halfpipe_1.png",
+   "confidence": "high",
+   "evidence": "Mesh and texture names"
+  },
+  {
+   "prefab": "assets/features/{version}/{platform}/lighttower",
+   "catalogName": null,
+   "meshes": [
+    "0392_0001_e2a22013082454b669179b9ca3ee3c48.assets/light_tower_post_1.obj"
+   ],
+   "texture": null,
+   "confidence": "medium",
+   "remote": true,
+   "evidence": "Saves with two extra objects named just 'shinylightcube' at its lamps; mesh folder also has light_tower_light1/2"
+  },
+  {
+   "prefab": "assets/features/{version}/{platform}/bigcylinder",
+   "catalogName": null,
+   "meshes": [],
+   "texture": null,
+   "confidence": "missing",
+   "remote": true,
+   "evidence": "Not in the pack"
+  },
+  {
+   "prefab": "assets/features/{version}/{platform}/sbox",
+   "catalogName": null,
+   "meshes": [],
+   "texture": null,
+   "confidence": "missing",
+   "remote": true,
+   "evidence": "Not in the pack"
+  },
+  {
+   "prefab": "assets/features/{version}/{platform}/cbox",
+   "catalogName": null,
+   "meshes": [],
+   "texture": null,
+   "confidence": "missing",
+   "remote": true,
+   "evidence": "Not in the pack"
+  },
+  {
+   "prefab": "assets/features/{version}/{platform}/lightsource",
+   "catalogName": null,
+   "meshes": [],
+   "texture": null,
+   "confidence": "missing",
+   "remote": true,
+   "evidence": "Not in the pack; probably a light with no mesh"
+  },
+  {
+   "prefab": "assets/features/{version}/{platform}/shinylightcube",
+   "catalogName": null,
+   "meshes": [],
+   "texture": null,
+   "confidence": "missing",
+   "remote": true,
+   "evidence": "Not in the pack"
+  },
+  {
+   "prefab": "assets/features/{version}/{platform}/letters/*",
+   "catalogName": null,
+   "meshes": [],
+   "texture": null,
+   "confidence": "missing",
+   "remote": true,
+   "evidence": "Letters (alpa\u2026, symexclamation\u2026) and numbers; not in the pack"
+  }
+ ],
+ "concreteDefaults": {
+  "color": [
+   0.729,
+   0.729,
+   0.729
+  ],
+  "note": "concreteType: 1 none, 2 slide, 3 box, 4 rail; 0 = unset (non-concrete and older levels). New concrete is 0.729 gray."
+ }
+}

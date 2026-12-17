@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sauce Editor</title>
+<link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+<header id="topbar">
+  <span class="brand">Sauce Editor</span>
+  <button id="btnOpen" title="Open a level or capture (Ctrl+O)">Open</button>
+  <button id="btnSave" title="Save (Ctrl+S)">Save</button>
+  <button id="btnSaveAs" title="Save as… (Ctrl+Shift+S)">Save as</button>
+  <span class="sep"></span>
+  <button id="btnUndo" title="Undo (Ctrl+Z)">Undo</button>
+  <button id="btnRedo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+  <span class="sep"></span>
+  <button id="btnTest" class="accent" title="Send this level to your test slot (Ctrl+T)">Test in game</button>
+  <span id="fileName" class="muted"></span>
+  <span class="grow"></span>
+  <span id="stats" class="muted"></span>
+</header>
+
+<aside id="palette">
+  <input id="paletteFilter" placeholder="Search objects…" spellcheck="false">
+  <div id="paletteList"></div>
+</aside>
+
+<main id="viewport">
+  <canvas id="canvas"></canvas>
+  <div id="dropHint" class="overlay">
+    <h2>Open a Shredsauce level</h2>
+    <p>Drop a capture <b>.zip</b> or <b>levelData.bin</b> here, or click <b>Open</b>.</p>
+    <p class="muted">Middle mouse: orbit · Shift+middle: pan · Wheel: zoom · Right mouse + WASD: fly · Alt+left: orbit (trackpads)</p>
+  </div>
+  <div id="modeHint"></div>
+</main>
+
+<aside id="props">
+  <section>
+    <h3>Selection</h3>
+    <div id="propsBody" class="muted">Nothing selected</div>
+  </section>
+  <section>
+    <h3>Level</h3>
+    <div id="levelBody" class="muted">No level open</div>
+  </section>
+  <section>
+    <h3>Keys</h3>
+    <div class="keys">
+      <div><kbd>G</kbd> move <kbd>R</kbd> rotate <kbd>S</kbd> scale</div>
+      <div>then <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> to lock, type a number, <kbd>Enter</kbd></div>
+      <div><kbd>Shift</kbd>+<kbd>D</kbd> duplicate · <kbd>Del</kbd> delete</div>
+      <div><kbd>A</kbd> select all · <kbd>Alt</kbd>+<kbd>A</kbd> none · <kbd>F</kbd> frame</div>
+      <div><kbd>Ctrl</kbd> while moving: snap</div>
+      <div>Numpad <kbd>1</kbd> <kbd>3</kbd> <kbd>7</kbd> views</div>
+    </div>
+  </section>
+</aside>
+
+<footer id="status"><span id="statusText">Ready</span></footer>
+<div id="toast"></div>
+<input id="fileInput" type="file" accept=".zip,.bin,application/octet-stream" hidden>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>

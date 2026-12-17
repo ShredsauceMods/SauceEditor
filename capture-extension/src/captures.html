@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sauce Editor Helper</title>
+<link rel="stylesheet" href="captures.css">
+</head>
+<body>
+<header>
+  <h1>Sauce Editor Helper</h1>
+  <div class="bar">
+    <label class="toggle"><input type="checkbox" id="paused"> Pause capturing</label>
+    <button id="dlAll">Download all + network log (.zip)</button>
+    <button id="dlTraffic" class="ghost">Export network log</button>
+    <button id="clearTraffic" class="ghost">Clear network log</button>
+  </div>
+</header>
+
+<section class="slot">
+  <h2>Test slot</h2>
+  <p class="muted">Pick one of <i>your</i> levels to use for testing. When it's on, opening that level in Shredsauce plays whatever you last sent from Sauce Editor with <b>Test in game</b>. Only you see it, and nothing is uploaded. Save that level in the game's editor if you want to keep the change.</p>
+  <div class="slotrow">
+    <label>Level <select id="slotLevel"><option value="">Open Shredsauce and sign in first…</option></select></label>
+    <label class="toggle"><input type="checkbox" id="slotOn"> Use test slot</label>
+    <span id="editorState" class="muted">Checking for Sauce Editor…</span>
+  </div>
+</section>
+
+<h2 class="caps">Captures</h2>
+<section class="help">
+  <b>How to capture:</b> open one of <i>your</i> levels in the Shredsauce editor and save it. The capture shows up here within a few seconds.
+  Write a short note on each one describing what you changed (for example: “moved one 10x10x10 cube up by 1”). The notes make comparing captures much faster.
+  <br><b>Not stored:</b> your API key, account IDs, cookies and passwords. Other people's levels are never saved.
+</section>
+
+<p id="owned" class="muted"></p>
+<main id="list"><p class="muted">Loading…</p></main>
+
+<details id="trafficBox">
+  <summary>Network log (last 500 game requests, redacted)</summary>
+  <div id="traffic"></div>
+</details>
+
+<script type="module" src="captures.js"></script>
+</body>
+</html>
