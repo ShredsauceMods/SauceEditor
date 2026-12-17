@@ -45,7 +45,7 @@ export class Gizmo {
   }
 
   /** True while the pointer is over a handle or dragging one (so clicks don't select through it). */
-  get busy(): boolean { return this.active && (this.tc.dragging || this.tc.axis !== null); }
+  get busy(): boolean { return this.active && this.hasTarget && (this.tc.dragging || this.tc.axis !== null); }
   get dragging(): boolean { return this.tc.dragging; }
 
   setMode(mode: GizmoMode | null): void {
@@ -58,6 +58,7 @@ export class Gizmo {
   /** Put the gizmo at a pivot with an orientation (identity for global axes). */
   place(pivot: THREE.Vector3 | null, quaternion: THREE.Quaternion): void {
     this.hasTarget = !!pivot;
+    if (!pivot && !this.tc.dragging) this.tc.axis = null; // forget a handle hovered before it was hidden
     if (pivot && !this.tc.dragging) {
       this.proxy.position.copy(pivot);
       this.proxy.quaternion.copy(quaternion);

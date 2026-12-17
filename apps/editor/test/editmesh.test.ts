@@ -1,0 +1,130 @@
+import { describe, it, expect } from "vitest";
+import * as THREE from "three";
+import { EditMesh } from "../src/geom/editMesh";
+import { commitMesh, inBox } from "../src/geom/shapeIO";
+import { convexHull, outside } from "../src/geom/hull";
+
+const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+const style = { prefab: "P", color: null, concreteType: 1 };
+const eps = 0.05;
+function boxMesh(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) {
+  const m = new EditMesh();
+  const pts = [];
+  for (const x of [x0, x1]) for (const y of [y0, y1]) for (const z of [z0, z1]) pts.push(V(x, y, z));
+  m.addCell(pts, [0], style);
+  m.rebuild();
+  return m;
+}
+/** commit, then check: every visible surface point covered, no box pokes out of the shape (except below ground y=0). */
+function commitAndCheck(name: string, m: EditMesh) {
+  const r = commitMesh(m, [0], { eps, groundAt: () => 0, statics: [], localBox: () => new THREE.Box3(V(-0.5, -0.5, -0.5), V(0.5, 0.5, 0.5)) });
+  const boxes = r.add.map((a) => a.box);
+  const cellHulls = m.cells.map((c) => convexHull(c.v.map((i) => m.verts[i]!)));
+  for (const b of boxes) for (const i of [-1, 1]) for (const j of [-1, 1]) for (const k of [-1, 1]) {
+    const p = V(i * b.size.x / 2, j * b.size.y / 2, k * b.size.z / 2).applyQuaternion(b.q).add(b.center);
+    const ok = p.y <= 0.0001 || cellHulls.some((f) => outside(f.map((h) => h), p) <= eps + 1e-3);
+    if (!ok) throw new Error(`${name}: pokes out at ${p.toArray().map((v) => v.toFixed(3))}`);
+  }
+  let gaps = 0;
+  for (const f of m.faces) {
+    if (f.n.y < -0.9 && f.idx.every((i) => m.verts[i]!.y <= 1e-6)) continue; // on the ground
+    const P = f.idx.map((i) => m.verts[i]!);
+    for (let t = 1; t + 1 < P.length; t++) for (let a = 0; a <= 10; a++) for (let b = 0; a + b <= 10; b++) {
+      const p = P[0]!.clone().multiplyScalar(1 - (a + b) / 10).addScaledVector(P[t]!, a / 10).addScaledVector(P[t + 1]!, b / 10);
+      let edge = Infinity;
+      for (let e = 0; e < P.length; e++) { const q = new THREE.Vector3(); new THREE.Line3(P[e]!, P[(e + 1) % P.length]!).closestPointToPoint(p, true, q); edge = Math.min(edge, q.distanceTo(p)); }
+      if (edge > eps * 3 && !boxes.some((bx) => inBox(bx, p, 1e-3))) gaps++;
+    }
+  }
+  expect(gaps, `${name}: uncovered surface points`).toBe(0);
+  console.log(name, m.cells.length, "cells ->", boxes.length, "boxes");
+  return boxes;
+}
+
+describe("edit mesh", () => {
+  it("untouched box commits to nothing", () => {
+    const m = boxMesh(0, 0, 0, 10, 4, 8);
+    m.cells[0]!.dirty = false;
+    const r = commitMesh(m, [0], { eps, statics: [], localBox: () => null });
+    expect(r.add.length).toBe(0);
+    expect(r.remove.size).toBe(0);
+  });
+  it("loop cut then lift the middle edge: gable roof", () => {
+    const m = boxMesh(0, 0, 0, 10, 4, 8);
+    expect(m.cut(V(1, 0, 0), 5, 0)).toBe(1);
+    m.rebuild();
+    expect(m.cells.length).toBe(2);
+    const ridge = m.edges.find((e) => [e.a, e.b].every((i) => Math.abs(m.verts[i]!.x - 5) < 1e-6 && Math.abs(m.verts[i]!.y - 4) < 1e-6));
+    expect(ridge).toBeTruthy();
+    m.verts[ridge!.a]!.y += 3; m.verts[ridge!.b]!.y += 3;
+    m.markDirty([ridge!.a, ridge!.b]);
+    m.rebuild();
+    const boxes = commitAndCheck("gable", m);
+    expect(boxes.length).toBeLessThanOrEqual(4);
+  });
+  it("dent: drag the middle edge down", () => {
+    const m = boxMesh(0, 0, 0, 10, 4, 8);
+    m.cut(V(1, 0, 0), 5, 0); m.rebuild();
+    const mid = m.edges.find((e) => [e.a, e.b].every((i) => Math.abs(m.verts[i]!.x - 5) < 1e-6 && Math.abs(m.verts[i]!.y - 4) < 1e-6))!;
+    m.verts[mid.a]!.y -= 2; m.verts[mid.b]!.y -= 2; m.markDirty([mid.a, mid.b]); m.rebuild();
+    commitAndCheck("dent", m);
+  });
+  it("move an edge sideways (shear) gives a slanted wall", () => {
+    const m = boxMesh(0, 0, 0, 6, 6, 6);
+    const top = m.edges.find((e) => [e.a, e.b].every((i) => m.verts[i]!.x === 6 && m.verts[i]!.y === 6))!;
+    m.verts[top.a]!.x += 2; m.verts[top.b]!.x += 2; m.markDirty([top.a, top.b]); m.rebuild();
+    commitAndCheck("overhang", m);
+  });
+  it("extrude a face", () => {
+    const m = boxMesh(0, 0, 0, 4, 4, 4);
+    const top = m.faces.find((f) => f.n.y > 0.9)!;
+    m.extrude([top.key], 3); m.rebuild();
+    expect(m.faces.find((f) => f.n.y > 0.9)!.d).toBeCloseTo(7);
+    commitAndCheck("extrude", m);
+  });
+  it("taper the top face", () => {
+    const m = boxMesh(0, 0, 0, 6, 4, 6);
+    const top = m.faces.find((f) => f.n.y > 0.9)!;
+    const c = m.faceCenter(top);
+    for (const i of top.idx) m.verts[i]!.lerp(c, 0.5);
+    m.markDirty(top.idx); m.rebuild();
+    commitAndCheck("taper", m);
+  });
+  it("inset + extrude (chimney)", () => {
+    const m = boxMesh(0, 0, 0, 6, 4, 6);
+    const top = m.faces.find((f) => f.n.y > 0.9)!;
+    expect(m.insetExtrude(top.key, 2, 2)).toBeTruthy(); m.rebuild();
+    expect(m.hiddenFaces.length).toBe(1);
+    commitAndCheck("chimney", m);
+  });
+  it("bevel an edge (chamfer and round)", () => {
+    for (const seg of [1, 3]) {
+      const m = boxMesh(0, 0, 0, 6, 4, 6);
+      const e = m.edges.find((x) => [x.a, x.b].every((i) => m.verts[i]!.x === 6 && m.verts[i]!.y === 4))!;
+      expect(m.bevel(e.key, 1, seg)).toBe(true); m.rebuild();
+      expect(m.faces.length).toBe(6 + seg);
+      commitAndCheck(`bevel x${seg}`, m);
+    }
+  });
+  it("bridge two separate boxes", () => {
+    const m = new EditMesh();
+    for (const x0 of [0, 10]) { const pts = []; for (const x of [x0, x0 + 2]) for (const y of [0, 3]) for (const z of [0, 3]) pts.push(V(x, y, z)); m.addCell(pts, [0], style); }
+    m.rebuild();
+    const a = m.faces.find((f) => f.n.x > 0.9 && f.d < 3)!, b = m.faces.find((f) => f.n.x < -0.9 && f.d < -9)!;
+    expect(m.bridge(a.key, b.key)).toBe(true); m.rebuild();
+    expect(m.cells.length).toBe(3);
+    commitAndCheck("bridge", m);
+  });
+  it("edge loop and slide", () => {
+    const m = boxMesh(0, 0, 0, 10, 4, 8);
+    m.cut(V(1, 0, 0), 5, 0); m.rebuild();
+    const e = m.edges.find((x) => [x.a, x.b].every((i) => Math.abs(m.verts[i]!.x - 5) < 1e-6 && m.verts[i]!.y === 4))!;
+    const loop = m.edgeLoop(e.key);
+    expect(loop.length).toBe(4);
+    const vs = [...new Set(loop.flatMap((k) => k.split("-").map(Number)))];
+    const from = new Map(vs.map((v) => [v, m.verts[v]!.clone()]));
+    m.slide(vs, from, V(1, 0, 0), 0.5); m.rebuild();
+    for (const v of vs) expect(m.verts[v]!.x).toBeCloseTo(7.5);
+    commitAndCheck("slide", m);
+  });
+});

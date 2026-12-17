@@ -22,6 +22,9 @@ export class LevelView {
   readonly hidden = new Set<number>();
   /** Object ids that can't be selected (editor-only). */
   readonly locked = new Set<number>();
+  /** Object ids temporarily not drawn (being reshaped in edit mode). */
+  readonly suppressed = new Set<number>();
+  private readonly gone = { has: (id: number) => this.hidden.has(id) || this.suppressed.has(id) };
   private wire = false;
 
   constructor() {
@@ -57,7 +60,7 @@ export class LevelView {
         const batch: Batch = { prefab, model, mesh, objects: list };
         list.forEach((objIndex, inst) => {
           this.where[objIndex] = { batch, instance: inst };
-          writeInstance(mesh, inst, level.objects[objIndex]!, this.hidden);
+          writeInstance(mesh, inst, level.objects[objIndex]!, this.gone);
         });
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -77,7 +80,7 @@ export class LevelView {
     for (const i of indices) {
       const w = this.where[i];
       if (!w) continue;
-      writeInstance(w.batch.mesh, w.instance, level.objects[i]!, this.hidden);
+      writeInstance(w.batch.mesh, w.instance, level.objects[i]!, this.gone);
       touched.add(w.batch);
     }
     for (const b of touched) {
@@ -97,7 +100,7 @@ export class LevelView {
       const index = b.objects[h.instanceId]!;
       if (opts.exclude?.has(index)) continue;
       const id = level?.objects[index]?.id;
-      if (id !== undefined && (this.hidden.has(id) || (!opts.includeLocked && this.locked.has(id)))) continue;
+      if (id !== undefined && (this.gone.has(id) || (!opts.includeLocked && this.locked.has(id)))) continue;
       let normal: THREE.Vector3 | null = null;
       if (h.face) {
         const m = new THREE.Matrix4();
@@ -172,7 +175,7 @@ export function composeMatrix(o: LevelObject, out: THREE.Matrix4): THREE.Matrix4
 }
 
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
-function writeInstance(mesh: THREE.InstancedMesh, inst: number, o: LevelObject, hidden?: Set<number>): void {
+function writeInstance(mesh: THREE.InstancedMesh, inst: number, o: LevelObject, hidden?: { has(id: number): boolean }): void {
   mesh.setMatrixAt(inst, hidden?.has(o.id) ? ZERO : composeMatrix(o, _m));
   if (o.color) _c.setRGB(o.color[0], o.color[1], o.color[2], THREE.SRGBColorSpace);
   else _c.setRGB(1, 1, 1);

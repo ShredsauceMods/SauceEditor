@@ -5,8 +5,11 @@ import { settings } from "./settings";
  * Viewport navigation, following the chosen keymap:
  *  Blender: middle drag orbit · Shift+middle pan · Ctrl+middle zoom · Alt+left orbit (no middle button)
  *  Unity:   Alt+left orbit · middle drag pan · Alt+right zoom
- *  Both:    wheel zooms toward the cursor · right-drag + WASD/QE flies · numpad views
+ *  Shredsauce (like the game's own editor): WASD always moves (W toward where you look, A/S/D relative
+ *           to it), Q/E down/up, right-drag turns the view, middle drag pans, Alt+left orbits
+ *  All:     wheel zooms toward the cursor · right-drag + WASD/QE flies · numpad views
  */
+const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"]);
 export class CameraRig {
   target = new THREE.Vector3(0, 380, -900);
   private spherical = new THREE.Spherical(160, 1.05, Math.PI);
@@ -18,6 +21,10 @@ export class CameraRig {
   private flyYaw = 0;
   private flyPitch = 0;
   flySpeed = 60;
+  /** Called after the camera moved by keys. */
+  moved: (() => void) | null = null;
+  /** Set by the editor: true while keys belong to something else (an operation being typed). */
+  keysBlocked: () => boolean = () => false;
 
   constructor(readonly camera: THREE.PerspectiveCamera, private dom: HTMLElement) {
     dom.addEventListener("pointerdown", this.onDown);
@@ -25,15 +32,28 @@ export class CameraRig {
     window.addEventListener("pointerup", this.onUp);
     dom.addEventListener("wheel", this.onWheel, { passive: false });
     dom.addEventListener("contextmenu", (e) => e.preventDefault());
-    window.addEventListener("keydown", (e) => { if (this.dragging === "fly") { this.keys.add(e.code); e.preventDefault(); } });
+    window.addEventListener("keydown", (e) => {
+      if (this.dragging === "fly") { this.keys.add(e.code); e.preventDefault(); return; }
+      if (this.walkKey(e)) { this.keys.add(e.code); e.preventDefault(); }
+    });
     window.addEventListener("keyup", (e) => this.keys.delete(e.code));
+    window.addEventListener("blur", () => this.keys.clear());
     this.apply();
   }
 
   get busy(): boolean { return this.dragging !== null; }
 
+  /** Shredsauce layout: is this a camera key right now (plain W/A/S/D/Q/E, not typing in a box)? */
+  walkKey(e: KeyboardEvent): boolean {
+    if (settings.keymap !== "shredsauce" || !MOVE_KEYS.has(e.code)) return false;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return false;
+    return !this.keysBlocked();
+  }
+
   private onDown = (e: PointerEvent) => {
-    const unity = settings.keymap === "unity";
+    const unity = settings.keymap === "unity" || settings.keymap === "shredsauce";
     if (e.button === 0 && e.altKey) {
       this.dragging = "orbit";
     } else if (e.button === 1) {
@@ -82,7 +102,7 @@ export class CameraRig {
   private onUp = (e: PointerEvent) => {
     if (!this.dragging) return;
     this.dragging = null;
-    this.keys.clear();
+    if (settings.keymap !== "shredsauce") this.keys.clear();
     try { this.dom.releasePointerCapture(e.pointerId); } catch {}
   };
 
@@ -104,7 +124,7 @@ export class CameraRig {
 
   /** Call every frame with seconds elapsed; moves the camera while flying. */
   tick(dt: number): void {
-    if (this.dragging !== "fly" || !this.keys.size) return;
+    if (!this.keys.size || (this.dragging !== "fly" && settings.keymap !== "shredsauce")) return;
     const fwd = new THREE.Vector3(); this.camera.getWorldDirection(fwd);
     const right = new THREE.Vector3().crossVectors(fwd, this.camera.up).normalize();
     const move = new THREE.Vector3();
@@ -119,6 +139,7 @@ export class CameraRig {
     move.normalize().multiplyScalar(speed * dt);
     this.camera.position.add(move);
     this.target.add(move);
+    this.moved?.();
   }
 
   /** Blender numpad views: 1 front, 3 side, 7 top; Ctrl for the opposite side. */

@@ -9,14 +9,28 @@ A standalone level editor for [Shredsauce](https://shredsauce.com/), plus the to
 2. **Install the helper extension** (needed for Test in game): download `SauceEditor-extension.zip` from the same page and unzip it.
    Open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, click **Load unpacked**, and pick the unzipped folder.
 3. **Get a level into the editor:** open Shredsauce, open one of your levels and save it. The helper captures it. Click the helper's icon, then **Download** on that capture, and open the zip in Sauce Editor (or drag it onto the window).
-4. **Edit.** Pick **Blender keys** or **Unity keys** (top right).
-   - Mouse: choose Move / Rotate / Scale in the viewport bar and drag the gizmo. Its axes match the game's.
-   - Keyboard (Blender): `G`/`R`/`S`, then `X`/`Y`/`Z` (press twice for the object's own axis), type a number, `Enter`. Unity: `Q`/`W`/`E`/`R` switch tools.
+4. **Edit.** The default **Shredsauce layout** works like the game's own editor: `W`/`A`/`S`/`D` move (W goes where you look), `Q`/`E` go down/up, right-drag turns the view, and the arrows follow the object's own axes. Prefer **Blender keys** or **Unity keys**? Switch at the top right (or Level tab → Editor).
+   - The right panel has the game's three tabs: **Terrain**, **Features** (the selected object) and **Level** (save, play, editor settings, interface size).
+   - The object list on the left uses the game's order (Rails, Jumps, Landings, Pipe, Primitives, Decoration). Click an item then click in the level, or drag it straight in. Click a group's name to fold it.
+   - Mouse: pick Move / Rotate / Scale in the icon bar on the left and drag the gizmo. The 5th icon switches between the object's own axes and world axes, like the game. With Scale and one block selected, the small blue knobs stretch just one side.
+   - Keyboard: Shredsauce layout `G` move, `R` rotate, `T` scale; Blender `G`/`R`/`S`; then `X`/`Y`/`Z` (twice for the object's own axis), type a number, `Enter`. Unity: `Q`/`W`/`E`/`R` switch tools.
+   - Under the viewport: **Focus**, **Duplicate**, **Reset rotation**, **Delete** (same as the game), then the extras.
+   - **Fans of slabs** (curved hills and transitions): duplicate a slab, rotate the copy, then **Repeat** (`Shift+R`, or ×5/×10/×20 from the button) keeps going with the same turn. **Set pivot** lets you click a corner or edge to turn around, so each slab hinges on the last.
+   - **Build** (top of the object list): kicker, quarter pipe and hill/roller made of slabs in one click. Set height, angle, width and number of slabs, then click in the level.
+   - **My parts**: select objects, **More → Save as part**, then place them again in any level. Export/Import shares them as a file.
+   - **Terrain tab**: raise/lower (Shift flips), flatten, smooth and paint brushes with Size, Amount and three brush shapes (`[`/`]` resize), and **Slope up/down** for the whole hill (objects can move with the ground). Each stroke is one undo. The tree tool needs a capture before it can work.
+   - Every action has a button: the **action bar** under the viewport shows what you can do with the current selection (with its key), and **right-click** opens the same list plus copy, hide and frame. Hovering an object outlines it in blue.
    - **Snap** (toggle, or hold `Ctrl` to flip it): Grid steps, Corners (lines objects up corner-to-corner and edge-to-edge), or Surface (drops objects onto whatever's under the cursor, optionally tilted to it).
    - Global/Local axes and Median/Individual pivot are in the viewport bar. `End` drops objects to the ground; the properties panel aligns and spreads several objects.
-   - **Face** tool (`Tab`) for the cube and concrete blocks: click a face and drag it to stretch the block, or press `E` to extrude a new block off that face (press `E` again to keep going). Type a number while dragging for an exact length.
-   - **Cut** tool (`Ctrl+R`): hover a block, use the wheel or `+`/`-` for more cuts, click to cut. With one cut, move the mouse to slide it and click again. The pieces become separate blocks you can move, extrude or color.
-   - These work on whole blocks because a Shredsauce level can only hold the game's own objects; each extruded or cut piece counts as one object.
+   - **Mirror** (`Ctrl+M`): a mirrored copy on the +X/Y/Z side, or flip in place. **Subtract**: select blocks, then Shift+click the cutter last, and the cutter is cut out of them (doors, windows). **Select** more: same type (`Shift+G`), same color, or everything touching (`Ctrl+L`).
+   - **Edit mode: reshape blocks** (cube and concrete blocks). Select blocks and press `Tab` (or click **Edit**).
+      - Click **Edges** (`2`) or **Faces** (`3`). Click to select, Shift+click to add, Alt+click an edge for its whole loop.
+      - **Drag** a face to push or pull it; drag an edge to move it. Or use `G` (then `X`/`Y`/`Z`, twice = along the normal), type a value, `Enter`.
+      - `Ctrl+R` **loop cut** (wheel for more cuts), then drag the new edge: that's how you make a roof ridge or a ramp. `G` `G` slides an edge along the shape.
+      - `E` **extrude**, `I` **inset** (then pull it out: chimneys, ledges), `S` on a face **tapers** it, `Ctrl+B` **bevel** (wheel for a rounder corner), `F` **bridges** two selected faces, `X` deletes a part.
+      - The properties panel sets the color and concrete type of the parts you select.
+      - Press **Done** (`Tab`) and the shape is rebuilt from the game's blocks. Straight blocks stay single blocks; slanted shapes are built from a few blocks that only stick out where nobody sees it (into the ground, or into the shape itself), and never more than **Precision** (top bar, default 0.05) anywhere else. The action bar shows how many blocks it will take. Raise Precision for fewer blocks, lower it for sharper corners.
+      - Selecting those blocks again and pressing `Tab` gives you the clean shape back to keep editing. **Cancel** throws the edit away; `Ctrl+Z` undoes steps inside edit mode.
    - The **Outliner** tab lists every object by type, with search, hide and lock. `H` hides, `Shift+H` shows only the selection, `Alt+H` shows everything.
    - `Ctrl+C`/`Ctrl+V` copy and paste (also between levels), `Ctrl+D` duplicates, `Shift+G` selects every object of the same type. The **Edit** menu lists all of it.
 5. **Test in game:**

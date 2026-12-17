@@ -26,6 +26,7 @@
   <span class="grow"></span>
   <span id="stats" class="muted"></span>
   <select id="keymap" title="Keyboard and mouse layout">
+    <option value="shredsauce">Shredsauce layout</option>
     <option value="blender">Blender keys</option>
     <option value="unity">Unity keys</option>
   </select>
@@ -49,21 +50,24 @@
 <main id="viewport">
   <canvas id="canvas"></canvas>
   <div id="vpbar">
-    <div class="seg" id="toolSeg">
-      <button data-tool="select" title="Select (Q in Unity keys)">Select</button>
-      <button data-tool="move" title="Move gizmo (W in Unity keys)">Move</button>
-      <button data-tool="rotate" title="Rotate gizmo (E in Unity keys)">Rotate</button>
-      <button data-tool="scale" title="Scale gizmo (R in Unity keys)">Scale</button>
-      <button data-tool="face" title="Faces: click a face of a cube or concrete block and drag it, or press E to extrude a new block (Tab)">Face</button>
-      <button data-tool="cut" title="Loop cut: hover a cube or concrete block, wheel for more cuts, click to cut (Ctrl+R)">Cut</button>
+    <div class="seg" id="modeSeg">
+      <button data-mode="object" title="Object mode: move, rotate, scale whole objects (Tab switches)"><i data-icon="object"></i>Object</button>
+      <button data-mode="edit" title="Edit mode: reshape the selected blocks by their edges and faces (Tab switches)"><i data-icon="edit"></i>Edit</button>
     </div>
+    <div class="seg" id="selSeg" title="What you click in edit mode">
+      <button data-sel="edge" title="Edges (2)"><i data-icon="edge"></i>Edges</button>
+      <button data-sel="face" title="Faces (3)"><i data-icon="face"></i>Faces</button>
+    </div>
+    <label class="inc" id="precisionWrap" title="Edit mode: how far a block may stick out at sharp corners when the shape is turned into blocks. Smaller = more exact but more blocks.">Precision<input id="precision" type="number" step="0.01" min="0.005"></label>
+    <span class="vsep"></span>
     <select id="orientSel" title="Transform orientation">
       <option value="global">Global</option>
       <option value="local">Local</option>
     </select>
-    <select id="pivotSel" title="Pivot point: rotate/scale around the selection's middle, or each object around itself">
+    <select id="pivotSel" title="Pivot: rotate/scale around the selection's middle, each object around itself, or a corner/edge you pick (Set pivot)">
       <option value="median">Median</option>
       <option value="individual">Individual</option>
+      <option value="point">Picked point</option>
     </select>
     <span class="vsep"></span>
     <button id="snapBtn" class="tog" title="Snapping on/off (hold Ctrl to flip it while moving)">Snap</button>
@@ -79,6 +83,8 @@
     <span class="vsep"></span>
     <button id="wireBtn" class="tog" title="Wireframe (Shift+Z)">Wire</button>
   </div>
+  <div id="toolbar"></div>
+  <div id="actionbar"></div>
   <div id="viewWidget"></div>
   <div id="dropHint" class="overlay">
     <h2>Open a Shredsauce level</h2>
@@ -89,28 +95,37 @@
 </main>
 
 <aside id="props">
-  <section>
-    <h3>Selection</h3>
-    <div id="propsBody" class="muted">Nothing selected</div>
-  </section>
-  <section>
-    <h3>Level</h3>
-    <div id="levelBody" class="muted">No level open</div>
-  </section>
-  <section>
-    <h3>Keys</h3>
-    <div class="keys">
-      <div><kbd>G</kbd> move <kbd>R</kbd> rotate <kbd>S</kbd> scale</div>
-      <div>then <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> to lock, type a number, <kbd>Enter</kbd></div>
-      <div><kbd>Shift</kbd>+<kbd>D</kbd> duplicate · <kbd>Del</kbd> delete</div>
-      <div><kbd>A</kbd> select all · <kbd>Alt</kbd>+<kbd>A</kbd> none · <kbd>F</kbd> frame</div>
-      <div><kbd>Ctrl</kbd> while moving: snap</div>
-      <div>Numpad <kbd>1</kbd> <kbd>3</kbd> <kbd>7</kbd> views</div>
-    </div>
-  </section>
+  <div class="tabs" id="rtabs">
+    <button data-rtab="terrain" title="Shape and paint the ground">Terrain</button>
+    <button data-rtab="features" class="on" title="Objects: place, move, reshape">Features</button>
+    <button data-rtab="level" title="Level info, test, settings">Level</button>
+  </div>
+  <div class="rpane on" data-rpane="features">
+    <section>
+      <h3>Selection</h3>
+      <div id="propsBody" class="muted">Nothing selected</div>
+    </section>
+    <section>
+      <h3>Keys</h3>
+      <div class="keys"></div>
+    </section>
+  </div>
+  <div class="rpane" data-rpane="terrain">
+    <div id="terrainBody" class="muted">Open a level first</div>
+  </div>
+  <div class="rpane" data-rpane="level">
+    <section>
+      <h3>Level</h3>
+      <div id="levelBody" class="muted">No level open</div>
+    </section>
+    <section>
+      <h3>Editor</h3>
+      <div id="editorSettings"></div>
+    </section>
+  </div>
 </aside>
 
-<footer id="status"><span id="statusText">Ready</span></footer>
+<footer id="status"><span id="statusText">Ready</span><span class="grow"></span><span id="mouseHint"></span></footer>
 <div id="toast"></div>
 <input id="fileInput" type="file" accept=".zip,.bin,application/octet-stream" hidden>
 <script type="module" src="./src/main.ts"></script>
