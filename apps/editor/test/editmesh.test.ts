@@ -25,18 +25,31 @@ function commitAndCheck(name: string, m: EditMesh) {
     const ok = p.y <= 0.0001 || cellHulls.some((f) => outside(f.map((h) => h), p) <= eps + 1e-3);
     if (!ok) throw new Error(`${name}: pokes out at ${p.toArray().map((v) => v.toFixed(3))}`);
   }
-  let gaps = 0;
-  for (const f of m.faces) {
+  let gaps = 0, doubled = 0;
+  for (const F of m.faces) {
+    const f = F, f0cell = F.cell;
     if (f.n.y < -0.9 && f.idx.every((i) => m.verts[i]!.y <= 1e-6)) continue; // on the ground
     const P = f.idx.map((i) => m.verts[i]!);
     for (let t = 1; t + 1 < P.length; t++) for (let a = 0; a <= 10; a++) for (let b = 0; a + b <= 10; b++) {
       const p = P[0]!.clone().multiplyScalar(1 - (a + b) / 10).addScaledVector(P[t]!, a / 10).addScaledVector(P[t + 1]!, b / 10);
       let edge = Infinity;
       for (let e = 0; e < P.length; e++) { const q = new THREE.Vector3(); new THREE.Line3(P[e]!, P[(e + 1) % P.length]!).closestPointToPoint(p, true, q); edge = Math.min(edge, q.distanceTo(p)); }
-      if (edge > eps * 3 && !boxes.some((bx) => inBox(bx, p, 1e-3))) gaps++;
+      if (edge > eps * 3 && !boxes.some((bx) => inBox(bx, p, 0.021))) gaps++;
+      // never two box faces in the same spot of the surface (that flickers in the game)
+      const onFace = boxes.filter((bx) => {
+        const l = p.clone().sub(bx.center).applyQuaternion(bx.q.clone().invert());
+        const h = [bx.size.x / 2, bx.size.y / 2, bx.size.z / 2], v = [l.x, l.y, l.z];
+        const k0 = v.findIndex((c, k) => Math.abs(Math.abs(c) - h[k]!) < 1e-4);
+        if (k0 < 0) return false;
+        // strictly inside the face (points on the seam between two neighbouring pieces don't count)
+        return v.every((c, k) => k === k0 || Math.abs(c) < h[k]! - 1e-3);
+      });
+      const hiddenByOtherCell = cellHulls.some((f, ci) => ci !== f0cell && outside(f, p.clone().addScaledVector(F.n, 0.01)) < 0);
+      if (edge > eps * 3 && onFace.length > 1 && !hiddenByOtherCell) doubled++;
     }
   }
   expect(gaps, `${name}: uncovered surface points`).toBe(0);
+  expect(doubled, `${name}: surface points with two faces on top of each other`).toBe(0);
   console.log(name, m.cells.length, "cells ->", boxes.length, "boxes");
   return boxes;
 }
@@ -68,6 +81,14 @@ describe("edit mesh", () => {
     const mid = m.edges.find((e) => [e.a, e.b].every((i) => Math.abs(m.verts[i]!.x - 5) < 1e-6 && Math.abs(m.verts[i]!.y - 4) < 1e-6))!;
     m.verts[mid.a]!.y -= 2; m.verts[mid.b]!.y -= 2; m.markDirty([mid.a, mid.b]); m.rebuild();
     commitAndCheck("dent", m);
+  });
+  it("lift one top edge (your case): no doubled faces", () => {
+    for (const lift of [1, 3, 6]) {
+      const m = boxMesh(0, 0, 0, 10, 4, 8);
+      const e = m.edges.find((x) => [x.a, x.b].every((i) => m.verts[i]!.x === 0 && m.verts[i]!.y === 4))!;
+      m.verts[e.a]!.y += lift; m.verts[e.b]!.y += lift; m.markDirty([e.a, e.b]); m.rebuild();
+      commitAndCheck(`lift ${lift}`, m);
+    }
   });
   it("move an edge sideways (shear) gives a slanted wall", () => {
     const m = boxMesh(0, 0, 0, 6, 6, 6);
@@ -126,5 +147,29 @@ describe("edit mesh", () => {
     m.slide(vs, from, V(1, 0, 0), 0.5); m.rebuild();
     for (const v of vs) expect(m.verts[v]!.x).toBeCloseTo(7.5);
     commitAndCheck("slide", m);
+  });
+});
+
+describe("round trip", () => {
+  it("a roof the editor built comes back as the clean shape (7 faces)", async () => {
+    const { buildEditMesh } = await import("../src/geom/shapeIO");
+    const m = boxMesh(0, 0, 0, 10, 4, 8);
+    m.cut(V(1, 0, 0), 5, 0); m.rebuild();
+    const ridge = m.edges.find((e) => [e.a, e.b].every((i) => Math.abs(m.verts[i]!.x - 5) < 1e-6 && Math.abs(m.verts[i]!.y - 4) < 1e-6))!;
+    m.verts[ridge.a]!.y += 3; m.verts[ridge.b]!.y += 3; m.markDirty([ridge.a, ridge.b]); m.rebuild();
+    const r = commitMesh(m, [0], { eps, groundAt: () => 0, statics: [], localBox: () => null });
+    // like the real thing: through level objects (rounded) and back
+    const { boxToObject, objectBox } = await import("../src/geom/shapeIO");
+    const lb = new THREE.Box3(V(-0.5, -0.5, -0.5), V(0.5, 0.5, 0.5));
+    const objs = r.add.map((a, i) => boxToObject(a.box, a.style, lb, i));
+    const f32 = (v: number) => Math.fround(v);
+    for (const o of objs) { o.position = o.position.map((v) => f32(v + 400)) as never; o.rotation = o.rotation.map(f32) as never; o.scale = o.scale.map(f32) as never; }
+    const back = buildEditMesh(objs.map((o, i) => ({ index: i, obj: o, box: objectBox(o, lb) })), () => style);
+    expect(back.cells.length).toBe(1);
+    expect(back.faces.length).toBe(7);
+    const ys = back.verts.map((v) => v.y), zs = back.verts.map((v) => v.z);
+    expect(Math.max(...ys) - 400).toBeCloseTo(7, 2);
+    expect(Math.min(...zs) - 400).toBeCloseTo(0, 2);
+    expect(Math.max(...zs) - 400).toBeCloseTo(8, 2);
   });
 });

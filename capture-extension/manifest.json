@@ -1,11 +1,18 @@
 {
   "manifest_version": 3,
   "name": "Sauce Editor Helper",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Companion to Sauce Editor: play your edits in Shredsauce through a test slot, and capture your own levels. Never stores your API key, password or cookies.",
   "minimum_chrome_version": "111",
-  "permissions": ["storage", "unlimitedStorage", "downloads"],
-  "host_permissions": ["https://shredsauce.com/*", "http://127.0.0.1:47615/*"],
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://shredsauce.com/*",
+    "http://127.0.0.1:47615/*"
+  ],
   "background": {
     "service_worker": "src/background.js",
     "type": "module"
@@ -15,17 +22,33 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://shredsauce.com/*"],
-      "js": ["src/page-hook.js"],
+      "matches": [
+        "https://shredsauce.com/*"
+      ],
+      "js": [
+        "src/page-hook.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": true
     },
     {
-      "matches": ["https://shredsauce.com/*"],
-      "js": ["src/relay.js"],
+      "matches": [
+        "https://shredsauce.com/*"
+      ],
+      "js": [
+        "src/relay.js"
+      ],
       "run_at": "document_start",
       "all_frames": true
     }
-  ]
+  ],
+  "commands": {
+    "back-to-editor": {
+      "suggested_key": {
+        "default": "Alt+Shift+E"
+      },
+      "description": "Back to Sauce Editor"
+    }
+  }
 }

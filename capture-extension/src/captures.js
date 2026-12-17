@@ -149,7 +149,11 @@ chrome.storage.onChanged.addListener((ch) => {
 });
 
 // ---------- Test slot ----------
-const slotLevel = $("#slotLevel"), slotOn = $("#slotOn"), editorState = $("#editorState");
+const slotLevel = $("#slotLevel"), slotOn = $("#slotOn"), slotForward = $("#slotForward"), editorState = $("#editorState");
+async function setSlot(patch) {
+  const { testSlot = {} } = await chrome.storage.local.get("testSlot");
+  await chrome.storage.local.set({ testSlot: { ...testSlot, ...patch } });
+}
 
 async function renderSlot() {
   const { ownedUrlids = [], ownedTitles = {}, testSlot = {} } = await chrome.storage.local.get(["ownedUrlids", "ownedTitles", "testSlot"]);
@@ -160,14 +164,14 @@ async function renderSlot() {
   slotLevel.value = ownedUrlids.includes(current) ? current : "";
   slotOn.checked = !!testSlot.enabled && !!slotLevel.value;
   slotOn.disabled = !slotLevel.value;
+  slotForward.checked = testSlot.bringForward !== false;
 }
 slotLevel.addEventListener("change", async () => {
-  await chrome.storage.local.set({ testSlot: { urlid: slotLevel.value, enabled: !!slotLevel.value && slotOn.checked } });
+  await setSlot({ urlid: slotLevel.value, enabled: !!slotLevel.value && slotOn.checked });
   renderSlot();
 });
-slotOn.addEventListener("change", async () => {
-  await chrome.storage.local.set({ testSlot: { urlid: slotLevel.value, enabled: slotOn.checked } });
-});
+slotOn.addEventListener("change", () => setSlot({ urlid: slotLevel.value, enabled: slotOn.checked }));
+slotForward.addEventListener("change", () => setSlot({ bringForward: slotForward.checked }));
 
 async function pollEditor() {
   try {

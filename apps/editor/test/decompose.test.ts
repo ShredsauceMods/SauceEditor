@@ -21,7 +21,7 @@ function surfaceGaps(pts: THREE.Vector3[], boxes: BoxOut[], hidden: (n: THREE.Ve
       for (let i = 0; i <= 12; i++) for (let j = 0; i + j <= 12; j++) {
         const p = poly[0]!.clone().multiplyScalar(1 - (i + j) / 12).addScaledVector(poly[k]!, i / 12).addScaledVector(poly[k + 1]!, j / 12);
         // skip points within eps*2 of the face border (sharp corners may leave tiny slivers)
-        if (!boxes.some((b) => inBox(b, p, 1e-4))) {
+        if (!boxes.some((b) => inBox(b, p, 0.021))) {
           let edgeDist = Infinity;
           for (let e = 0; e < poly.length; e++) {
             const a = poly[e]!, bb = poly[(e + 1) % poly.length]!;

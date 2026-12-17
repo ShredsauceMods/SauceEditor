@@ -457,6 +457,42 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   serial(() => handle(msg.rec).catch((e) => console.warn("[ss-capture]", e)));
 });
 
+// Fast testing: game tabs ask every couple of seconds whether the editor sent a new test level.
+// When it did, the game tab comes to the front and shows a short note. Nothing else is read.
+let pollChain = Promise.resolve();
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type !== "ss-poll") return;
+  let host = "";
+  try { host = new URL(sender.url || sender.tab?.url || "").hostname; } catch {}
+  if (host !== "shredsauce.com" || !sender.tab) { sendResponse({}); return; }
+  pollChain = pollChain.then(async () => {
+    const st = await editorStatus();
+    if (!st.connected) return {};
+    const { testSlot = {}, lastTestVersion } = await chrome.storage.local.get(["testSlot", "lastTestVersion"]);
+    // remember per editor run (the version counter restarts when the editor restarts)
+    const key = `${st.started ?? ""}:${st.levelVersion ?? 0}`;
+    if (lastTestVersion === key) return {};
+    await chrome.storage.local.set({ lastTestVersion: key });
+    // the first look just learns where things are; only a level sent after that counts as "new"
+    if (lastTestVersion === undefined || !st.hasLevel) return {};
+    if (!testSlot.enabled) return {};
+    if (testSlot.bringForward !== false) {
+      try {
+        await chrome.tabs.update(sender.tab.id, { active: true });
+        await chrome.windows.update(sender.tab.windowId, { focused: true });
+      } catch { /* tab closed */ }
+    }
+    return { fresh: true, title: String(st.title || "your level").slice(0, 80) };
+  }).catch(() => ({}));
+  pollChain.then(sendResponse);
+  return true;
+});
+
+// Shortcut from the game back to the editor (default Alt+Shift+E; change it at chrome://extensions/shortcuts).
+chrome.commands?.onCommand.addListener((cmd) => {
+  if (cmd === "back-to-editor") fetch(`${EDITOR}/focus`, { method: "POST" }).catch(() => {});
+});
+
 chrome.action.onClicked.addListener(() => chrome.tabs.create({ url: chrome.runtime.getURL("src/captures.html") }));
 chrome.runtime.onInstalled.addListener(refreshBadge);
 chrome.runtime.onStartup.addListener(refreshBadge);

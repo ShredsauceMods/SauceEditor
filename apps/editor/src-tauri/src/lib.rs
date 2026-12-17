@@ -19,6 +19,8 @@ pub struct TestLevel {
 }
 
 pub type Shared = Arc<Mutex<TestLevel>>;
+/// Called when the extension asks to bring the editor window to the front.
+pub type FocusFn = Box<dyn Fn() + Send + 'static>;
 
 #[tauri::command]
 fn set_test_level(request: Request<'_>, state: tauri::State<'_, Shared>) -> Result<u64, String> {
@@ -79,8 +81,10 @@ pub fn allowed(origin: Option<&str>, host: Option<&str>) -> bool {
     host_ok && origin_ok
 }
 
-pub fn start_server(shared: Shared) -> Result<(), String> {
+pub fn start_server(shared: Shared, on_focus: Option<FocusFn>) -> Result<(), String> {
     let server = tiny_http::Server::http(("127.0.0.1", TEST_SLOT_PORT)).map_err(|e| e.to_string())?;
+    // Different every run, so the extension can tell a restarted editor's "level #1" from the last one.
+    let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     thread::spawn(move || {
         for req in server.incoming_requests() {
             let header = |name: &str| {
@@ -96,6 +100,11 @@ pub fn start_server(shared: Shared) -> Result<(), String> {
                 continue;
             }
             let path = req.url().split('?').next().unwrap_or("").to_string();
+            if path == "/focus" {
+                if let Some(f) = &on_focus { f(); }
+                let _ = req.respond(tiny_http::Response::from_data(Vec::new()).with_status_code(204));
+                continue;
+            }
             let response = {
                 let s = match shared.lock() {
                     Ok(s) => s,
@@ -113,6 +122,7 @@ pub fn start_server(shared: Shared) -> Result<(), String> {
                             "levelVersion": s.version,
                             "title": s.title,
                             "bytes": s.bytes.len(),
+                            "started": started,
                         })
                         .to_string();
                         tiny_http::Response::from_data(body.into_bytes()).with_header(content_type("application/json"))
@@ -139,18 +149,27 @@ fn no_store() -> tiny_http::Header {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let shared: Shared = Arc::new(Mutex::new(TestLevel::default()));
-    if let Err(e) = start_server(shared.clone()) {
-        eprintln!("Test slot server could not start on port {TEST_SLOT_PORT}: {e}");
-    }
+    let server_state = shared.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(shared)
         .invoke_handler(tauri::generate_handler![set_test_level, test_slot_port])
-        .setup(|app| {
+        .setup(move |app| {
+            use tauri::Manager;
+            let handle = app.handle().clone();
+            let focus: FocusFn = Box::new(move || {
+                if let Some(w) = handle.webview_windows().values().next() {
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            });
+            if let Err(e) = start_server(server_state.clone(), Some(focus)) {
+                eprintln!("Test slot server could not start on port {TEST_SLOT_PORT}: {e}");
+            }
             #[cfg(debug_assertions)]
             debug_self_test(app);
-            let _ = app;
             Ok(())
         })
         .run(tauri::generate_context!())

@@ -9,7 +9,7 @@ import { settings } from "./settings";
  *           to it), Q/E down/up, right-drag turns the view, middle drag pans, Alt+left orbits
  *  All:     wheel zooms toward the cursor · right-drag + WASD/QE flies · numpad views
  */
-const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"]);
+const moveKeys = () => new Set(Object.values(settings.camKeys));
 export class CameraRig {
   target = new THREE.Vector3(0, 380, -900);
   private spherical = new THREE.Spherical(160, 1.05, Math.PI);
@@ -20,7 +20,9 @@ export class CameraRig {
   private keys = new Set<string>();
   private flyYaw = 0;
   private flyPitch = 0;
-  flySpeed = 60;
+  flySpeed = settings.moveSpeed || 60;
+  /** Called when the wheel changes the fly speed (so it can be saved). */
+  speedChanged: ((v: number) => void) | null = null;
   /** Called after the camera moved by keys. */
   moved: (() => void) | null = null;
   /** Set by the editor: true while keys belong to something else (an operation being typed). */
@@ -35,6 +37,7 @@ export class CameraRig {
     window.addEventListener("keydown", (e) => {
       if (this.dragging === "fly") { this.keys.add(e.code); e.preventDefault(); return; }
       if (this.walkKey(e)) { this.keys.add(e.code); e.preventDefault(); }
+      else if (e.code === "ShiftLeft" || e.code === "ShiftRight") this.keys.add(e.code); // hold Shift while moving: faster
     });
     window.addEventListener("keyup", (e) => this.keys.delete(e.code));
     window.addEventListener("blur", () => this.keys.clear());
@@ -45,7 +48,7 @@ export class CameraRig {
 
   /** Shredsauce layout: is this a camera key right now (plain W/A/S/D/Q/E, not typing in a box)? */
   walkKey(e: KeyboardEvent): boolean {
-    if (settings.keymap !== "shredsauce" || !MOVE_KEYS.has(e.code)) return false;
+    if (settings.keymap !== "shredsauce" || !moveKeys().has(e.code)) return false;
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return false;
@@ -77,8 +80,9 @@ export class CameraRig {
     const dx = e.clientX - this.last.x, dy = e.clientY - this.last.y;
     this.last.set(e.clientX, e.clientY);
     if (this.dragging === "orbit") {
-      this.spherical.theta -= dx * 0.005;
-      this.spherical.phi = THREE.MathUtils.clamp(this.spherical.phi - dy * 0.005, 0.02, Math.PI - 0.02);
+      const os = 0.005 * settings.orbitSens, oy = settings.invertY ? -1 : 1;
+      this.spherical.theta -= dx * os;
+      this.spherical.phi = THREE.MathUtils.clamp(this.spherical.phi - dy * os * oy, 0.02, Math.PI - 0.02);
       this.apply();
     } else if (this.dragging === "pan") {
       const scale = (this.spherical.radius * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * 2) / this.dom.clientHeight;
@@ -90,8 +94,9 @@ export class CameraRig {
       this.spherical.radius = THREE.MathUtils.clamp(this.spherical.radius * Math.exp((dy - dx) * 0.005), 1, 6000);
       this.apply();
     } else if (this.dragging === "fly") {
-      this.flyYaw -= dx * 0.003;
-      this.flyPitch = THREE.MathUtils.clamp(this.flyPitch - dy * 0.003, -1.5, 1.5);
+      const ls = 0.003 * settings.lookSens, ly = settings.invertY ? -1 : 1;
+      this.flyYaw -= dx * ls;
+      this.flyPitch = THREE.MathUtils.clamp(this.flyPitch - dy * ls * ly, -1.5, 1.5);
       const dir = new THREE.Vector3(Math.sin(this.flyYaw) * Math.cos(this.flyPitch), Math.sin(this.flyPitch), Math.cos(this.flyYaw) * Math.cos(this.flyPitch));
       this.target.copy(this.camera.position).addScaledVector(dir, this.spherical.radius);
       this.spherical.setFromVector3(this.camera.position.clone().sub(this.target));
@@ -110,10 +115,13 @@ export class CameraRig {
     e.preventDefault();
     if (this.dragging === "fly") {
       this.flySpeed = THREE.MathUtils.clamp(this.flySpeed * (e.deltaY < 0 ? 1.2 : 1 / 1.2), 5, 1000);
+      settings.moveSpeed = Math.round(this.flySpeed);
+      this.speedChanged?.(this.flySpeed);
       return;
     }
     const zoomIn = e.deltaY < 0;
-    const f = zoomIn ? 0.85 : 1 / 0.85;
+    const step = Math.pow(0.85, Math.max(0.1, settings.zoomSpeed));
+    const f = zoomIn ? step : 1 / step;
     if (zoomIn && this.pickPoint) {
       const p = this.pickPoint(e.clientX, e.clientY);
       if (p) this.target.lerp(p, 1 - f); // zoom toward what's under the cursor
@@ -128,12 +136,12 @@ export class CameraRig {
     const fwd = new THREE.Vector3(); this.camera.getWorldDirection(fwd);
     const right = new THREE.Vector3().crossVectors(fwd, this.camera.up).normalize();
     const move = new THREE.Vector3();
-    if (this.keys.has("KeyW")) move.add(fwd);
-    if (this.keys.has("KeyS")) move.sub(fwd);
-    if (this.keys.has("KeyD")) move.add(right);
-    if (this.keys.has("KeyA")) move.sub(right);
-    if (this.keys.has("KeyE")) move.y += 1;
-    if (this.keys.has("KeyQ")) move.y -= 1;
+    if (this.keys.has(settings.camKeys.forward!)) move.add(fwd);
+    if (this.keys.has(settings.camKeys.back!)) move.sub(fwd);
+    if (this.keys.has(settings.camKeys.right!)) move.add(right);
+    if (this.keys.has(settings.camKeys.left!)) move.sub(right);
+    if (this.keys.has(settings.camKeys.up!)) move.y += 1;
+    if (this.keys.has(settings.camKeys.down!)) move.y -= 1;
     if (!move.lengthSq()) return;
     const speed = this.flySpeed * (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") ? 3 : 1);
     move.normalize().multiplyScalar(speed * dt);

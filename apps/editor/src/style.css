@@ -174,3 +174,27 @@ body.editing #viewport { box-shadow: inset 0 0 0 2px rgba(232,89,12,.55); }
 .tshape.hard { background: radial-gradient(circle, #fff 0 62%, transparent 64%), #c25e00; }
 .tshape.square { background: radial-gradient(closest-side, #fff 40%, rgba(255,255,255,.4) 85%, transparent), #c25e00; border-radius: 6px; }
 .tslope button { flex: 1; padding: 6px; background: var(--accent); border-color: var(--accent); color: #fff; font-size: 13px; }
+.split { display: inline-flex; }
+.split #btnTest { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split #btnTestMenu { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid rgba(0,0,0,.25); padding: 0 7px; }
+
+/* settings dialog */
+#settingsOverlay { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.55); display: grid; place-items: center; }
+.settings { width: min(760px, 94vw); max-height: 88vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+.settings header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.settings header h2 { margin: 0; font-size: 16px; flex: 1; }
+.settings .stabs { display: flex; gap: 4px; padding: 8px 14px 0; }
+.settings .stabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.settings .sbody { overflow: auto; padding: 10px 14px 14px; }
+.settings h4 { margin: 14px 0 6px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.settings .srow { display: grid; grid-template-columns: 220px 1fr auto; gap: 10px; align-items: center; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,.04); }
+.settings .srow .note { grid-column: 2 / 4; color: #ffb347; font-size: 11px; }
+.settings .srow input[type=range] { width: 100%; accent-color: var(--accent); }
+.settings .srow input[type=number], .settings .srow select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; }
+.settings .keybtn { min-width: 120px; font-family: ui-monospace, monospace; }
+.settings .keybtn.changed { border-color: var(--accent); color: #ffd1b3; }
+.settings .keybtn.wait { background: var(--accent); color: #fff; }
+.settings .mini { padding: 2px 7px; margin-left: 4px; }
+.settings footer { display: flex; gap: 8px; justify-content: space-between; padding: 10px 14px; border-top: 1px solid var(--line); }
+body.no-actionbar #actionbar { display: none !important; }
+body.no-mousehint #mouseHint { display: none; }

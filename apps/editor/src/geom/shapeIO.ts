@@ -110,7 +110,10 @@ export function buildEditMesh(srcs: SourceObj[], styleOf: (o: LevelObject) => Ce
   for (const g of groups.values()) {
     const corners = g.flatMap((s) => boxCorners8(s.box));
     if (g.length > 1 && isConvexUnion(g.map((s) => s.box), corners)) {
-      const cell = mesh.addCell(corners, g.map((s) => s.index), styleOf(g[0]!.obj));
+      // drop slivers (like the 2 cm pull-backs on shapes the editor built) so you get the clean shape back
+      // undo the 2 cm pull-backs so the shape comes back clean
+      const ext = unRecess(g.map((s) => s.box), 0.03);
+      const cell = mesh.addCell(ext.flatMap(boxCorners8), g.map((s) => s.index), styleOf(g[0]!.obj));
       mesh.cells[cell]!.dirty = false;
     } else {
       for (const s of g) {
@@ -121,6 +124,41 @@ export function buildEditMesh(srcs: SourceObj[], styleOf: (o: LevelObject) => Ce
   }
   mesh.rebuild();
   return mesh;
+}
+
+/**
+ * Pieces the editor made overlap-free by pulling them back 2 cm from a face another piece already
+ * covers. Push such faces back out (any face that sits just behind a parallel face of another
+ * piece, by at most `tol`), so the outline is exact again.
+ */
+export function unRecess(boxes: BoxOut[], tol: number): BoxOut[] {
+  const axes = (b: BoxOut) => [0, 1, 2].map((k) => new THREE.Vector3().setComponent(k, 1).applyQuaternion(b.q));
+  const faces = boxes.map((b) => {
+    const ax = axes(b);
+    return ax.flatMap((a, k) => [1, -1].map((sg) => {
+      const n = a.clone().multiplyScalar(sg);
+      return { n, k, sg, off: n.dot(b.center) + b.size.getComponent(k) / 2 };
+    }));
+  });
+  return boxes.map((b, i) => {
+    const out: BoxOut = { center: b.center.clone(), q: b.q.clone(), size: b.size.clone() };
+    for (const f of faces[i]!) {
+      let grow = 0;
+      for (let j = 0; j < boxes.length; j++) {
+        if (j === i) continue;
+        for (const g of faces[j]!) {
+          if (g.n.dot(f.n) < 1 - 1e-6) continue;
+          const d = g.off - f.off;
+          if (d > 1e-5 && d <= tol) grow = Math.max(grow, d);
+        }
+      }
+      if (grow > 0) {
+        out.size.setComponent(f.k, out.size.getComponent(f.k) + grow);
+        out.center.addScaledVector(f.n, grow / 2);
+      }
+    }
+    return out;
+  });
 }
 
 /** Does a set of boxes fill (almost all of) its own convex hull? */

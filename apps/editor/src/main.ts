@@ -12,7 +12,8 @@ import { History, clone, type TerrainSnap } from "./history";
 import { heightBrush, paintBrush, slopeTerrain, refreshTerrainMesh, falloff, type BrushShape, type HeightMode } from "./terrainTools";
 import { layerColor } from "./terrain";
 import { openDialog, saveBytes, sendToTestSlot, fromBytes, isTauri, type OpenedFile } from "./io";
-import { settings, saveSettings, type Tool } from "./settings";
+import { settings, saveSettings, DEFAULT_SETTINGS, type Tool } from "./settings";
+import { ACTIONS, CAMERA_KEYS, comboOf, prettyCombo, defaultsFor, type KeyAction } from "./keybinds";
 import { Gizmo } from "./gizmo";
 import { PointSnapper, snapPointsOfBox, stepSnap } from "./snapping";
 import { Outliner } from "./outliner";
@@ -170,14 +171,86 @@ async function doSave(askForPath: boolean): Promise<void> {
   }
 }
 
-async function doTest(): Promise<void> {
+type TestFrom = "start" | "here" | "feature";
+const TEST_LABEL: Record<TestFrom, string> = { start: "Test in game", here: "Test from here", feature: "Test this feature" };
+
+/**
+ * Where the rider should start for a quick test (only in the copy sent to the game; the level you
+ * save keeps its real start). "here": on the ground in the middle of the view, facing the way the
+ * camera looks. "feature": a run-up before the selection, approaching it the way the camera looks.
+ */
+function testStart(from: TestFrom): { pos: THREE.Vector3; dir: THREE.Vector3 } | null {
+  if (!level || from === "start") return null;
+  const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y = 0;
+  if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
+  dir.normalize();
+  const ground = (x: number, z: number, fallback: number) => {
+    const ray = new THREE.Raycaster(new THREE.Vector3(x, 5000, z), new THREE.Vector3(0, -1, 0));
+    const hit = view.pick(ray, level!) ;
+    const g = terrainHeight(x, z);
+    const hy = hit && hit.point ? hit.point.y : -Infinity;
+    return Math.max(hy, g ?? -Infinity, Number.isFinite(hy) || g != null ? -Infinity : fallback);
+  };
+  if (from === "here") {
+    const r = canvas.getBoundingClientRect();
+    const hit = surfaceAt({ clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 });
+    const p = hit ? hit.point.clone() : camera.position.clone();
+    p.y = ground(p.x, p.z, p.y);
+    return { pos: p, dir };
+  }
+  if (!selected.size) return null;
+  const box = new THREE.Box3();
+  for (const i of selected) for (const c of view.corners(level, i)) box.expandByPoint(c);
+  const c = box.getCenter(new THREE.Vector3());
+  // start before the feature's near side, so the run-up is runUp long
+  const half = Math.abs(box.getSize(new THREE.Vector3()).dot(new THREE.Vector3(Math.abs(dir.x), 0, Math.abs(dir.z)))) / 2;
+  const p = c.clone().addScaledVector(dir, -(half + settings.runUp));
+  p.y = ground(p.x, p.z, box.min.y);
+  return { pos: p, dir };
+}
+
+async function doTest(from: TestFrom = settings.testFrom): Promise<void> {
   if (!level) return;
   if (edit) exitEdit(true);
+  if (from === "feature" && !selected.size) { toast("Select the jump or feature first, then Test this feature."); return; }
   const errors = validateLevel(level).filter((i) => i.severity === "error");
   if (errors.length && !confirm(`This level has ${errors.length} problem(s), e.g. "${errors[0]!.message}". Test anyway?`)) return;
-  const r = await sendToTestSlot(writeLevel(level), title());
-  toast(r.message, 6000);
-  status(r.message);
+  let send: Level = level;
+  const st = testStart(from);
+  if (st) {
+    const si = level.objects.findIndex((o) => o.prefab === "Objects/PlayerStartPosition");
+    if (si < 0) { toast("This level has no start position to move, so the test starts where the level does."); }
+    else {
+      const o = level.objects[si]!;
+      // keep the start's own height above the ground
+      const og = toThreePos(o.position);
+      const lift = Math.min(5, Math.max(0, og.y - (terrainHeight(og.x, og.z) ?? og.y)));
+      const pos = st.pos.clone(); pos.y += lift || 0.5;
+      // turn to face dir (yaw only, in the game's axes)
+      const u = fromThreePos(st.dir);
+      const yaw = Math.atan2(u[0], u[2]);
+      const copy = { ...o, position: fromThreePos(pos), rotation: [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)] as LevelObject["rotation"] };
+      send = { ...level, objects: level.objects.map((x, i) => (i === si ? copy : x)) };
+    }
+  }
+  const r = await sendToTestSlot(writeLevel(send), title());
+  const where = from === "here" ? " Starts where your view is centred." : from === "feature" ? ` Starts ${settings.runUp} before the selected feature.` : "";
+  toast(r.ok ? `Sent.${where} Open your test-slot level again in the game's level list (no page reload needed).` : r.message, 7000);
+  status(r.ok ? `Sent to the test slot.${where}` : r.message);
+}
+function testMenu(x: number, y: number): void {
+  const pick = (f: TestFrom) => () => { settings.testFrom = f; saveSettings(); syncTestButton(); doTest(f); };
+  openMenu(x, y, [
+    { label: "From the start", keys: "Ctrl+T", run: pick("start"), title: "Ride the level from its real start" },
+    { label: "From here", keys: "Ctrl+Shift+T", run: pick("here"), title: "Start on the ground in the middle of your view, facing where the camera looks" },
+    { label: `Before the selected feature (${settings.runUp} run-up)`, run: pick("feature"), title: "Start a run-up before what you selected, coming from the camera's side" },
+    "-",
+    { label: "Run-up length…", run: () => { const v = parseFloat(window.prompt?.("Run-up before the feature (units)", String(settings.runUp)) ?? ""); if (v > 0) { settings.runUp = v; saveSettings(); } } },
+  ]);
+}
+function syncTestButton(): void {
+  $("btnTest").textContent = TEST_LABEL[settings.testFrom];
+  $("btnTest").title = `${TEST_LABEL[settings.testFrom]} (the ▾ picks where the ride starts)`;
 }
 
 viewportEl.addEventListener("dragover", (e) => { e.preventDefault(); $("dropHint").classList.add("drag"); $("dropHint").style.display = "grid"; });
@@ -995,7 +1068,7 @@ window.addEventListener("keydown", (e) => {
   // Always available
   if (ctrl && k === "KeyO") { e.preventDefault(); doOpen(); return; }
   if (ctrl && k === "KeyS") { e.preventDefault(); doSave(e.shiftKey); return; }
-  if (ctrl && k === "KeyT") { e.preventDefault(); doTest(); return; }
+  if (ctrl && k === "KeyT") { e.preventDefault(); doTest(e.shiftKey ? "here" : "start"); return; }
   if (ctrl && k === "KeyZ") { e.preventDefault(); undo(e.shiftKey); return; }
   if (ctrl && k === "KeyY") { e.preventDefault(); undo(true); return; }
   if (!level) return;
@@ -1262,16 +1335,16 @@ function renderLevelPanel(): void {
   add(errs ? `${errs} problem(s): ${escapeHtml(issues.find((i) => i.severity === "error")!.message)}` : `${issues.length} note(s), no problems`, errs ? "warn" : "muted");
   if (missing.size) add(`Shown as boxes (no model yet): ${[...missing].map((p) => escapeHtml(displayName(p))).join(", ")}`, "muted");
   const br = document.createElement("div"); br.className = "btnrow"; br.style.marginTop = "8px";
-  br.append(button("Save", () => doSave(false), "Ctrl+S"), button("Save as", () => doSave(true)), button("Play (test in game)", doTest, "Ctrl+T"));
+  br.append(button("Save", () => doSave(false), "Ctrl+S"), button("Save as", () => doSave(true)), button("Play (test in game)", () => doTest(), "Ctrl+T"), button("Test from here", () => doTest("here"), "Ctrl+Shift+T"));
   body.append(br);
-  add(isTauri ? "Test in game: pick your test-slot level in the helper extension, click Test, then open that level in Shredsauce." : "Test in game needs the desktop app.", "muted");
+  add(isTauri ? "Test in game: pick your test-slot level in the helper extension (once), then Test sends it and brings the game forward. Open the level again from the game's level list; no reload or sign-in needed." : "Test in game needs the desktop app.", "muted");
 }
 const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 function refreshTop(): void {
   $("fileName").textContent = level ? `${title()}${dirty ? " •" : ""}` : "";
   $("stats").textContent = level ? `${selected.size ? `${selected.size} selected · ` : ""}${level.objects.length.toLocaleString()} objects` : "";
-  for (const id of ["btnSave", "btnSaveAs", "btnTest"]) ($(id) as HTMLButtonElement).disabled = !level;
+  for (const id of ["btnSave", "btnSaveAs", "btnTest", "btnTestMenu"]) ($(id) as HTMLButtonElement).disabled = !level;
   ($("btnUndo") as HTMLButtonElement).disabled = !history.canUndo;
   ($("btnRedo") as HTMLButtonElement).disabled = !history.canRedo;
   document.title = level ? `${title()}${dirty ? " •" : ""} – Sauce Editor` : "Sauce Editor";
@@ -1313,8 +1386,9 @@ function renderKeys(): void {
     `${k("E")} extrude ${k("I")} inset ${k("Ctrl+B")} bevel (wheel: rounder) ${k("F")} bridge 2 faces`,
     `${k("Ctrl+R")} loop cut · ${k("G")}${k("G")} edge slide · ${k("X")} delete part · ${k("Tab")} done`,
   ];
-  if (edit) { document.querySelector(".keys")!.innerHTML = editLines.map((l) => `<div>${l}</div>`).join(""); return; }
-  document.querySelector(".keys")!.innerHTML = lines.map((l) => `<div>${l}</div>`).join("");
+  const mine = Object.keys(settings.keys).length ? [`You changed ${Object.keys(settings.keys).length} shortcut(s): see ⚙ Settings → Shortcuts.`] : [];
+  if (edit) { document.querySelector(".keys")!.innerHTML = [...mine, ...editLines].map((l) => `<div>${l}</div>`).join(""); return; }
+  document.querySelector(".keys")!.innerHTML = [...mine, ...lines].map((l) => `<div>${l}</div>`).join("");
 }
 
 // ---------- toolbar & settings ----------
@@ -1803,6 +1877,7 @@ function setHover(i: number | null): void {
   hoverLines.visible = true;
 }
 function scheduleHover(e: { clientX: number; clientY: number }): void {
+  if (!settings.hoverOutline) { setHover(null); return; }
   hoverEvent = { clientX: e.clientX, clientY: e.clientY };
   if (hoverPending) return;
   hoverPending = window.setTimeout(() => {
@@ -1856,7 +1931,15 @@ function renderToolbar(): void {
 }
 
 /** Key names shown on buttons, for the chosen layout. */
+/** The key shown for an action: yours if you changed it in Settings, else the layout's first one. */
+function shownKey(id: string): string {
+  const a = ACTIONS.find((x) => x.id === id);
+  if (id in settings.keys) return settings.keys[id] ? prettyCombo(settings.keys[id]!) : "";
+  return a ? prettyCombo(defaultsFor(a, settings.keymap)[0] ?? "") : "";
+}
 function keyFor(what: "dup" | "del" | "all" | "extrude" | "taper"): string {
+  const id = { dup: settings.keymap === "blender" ? "dupGrab" : "duplicate", del: "delete", all: "selectAll", extrude: "extrude", taper: "eScale" }[what];
+  if (id in settings.keys) return shownKey(id);
   const m = settings.keymap;
   return {
     dup: m === "blender" ? "Shift+D" : "Ctrl+D",
@@ -1963,6 +2046,8 @@ function contextActions(): (Action | "-")[] {
     { label: "Frame", keys: "F", run: frameSelection },
   );
   if (clipboard.length) out.push({ label: "Paste", keys: "Ctrl+V", run: paste });
+  out.push("-", { label: "Test from here", keys: "Ctrl+Shift+T", run: () => doTest("here") });
+  if (selected.size) out.push({ label: "Test this feature", run: () => doTest("feature") });
   if (view.hidden.size) out.push({ label: "Show everything", keys: "Alt+H", run: unhideAll });
   if (!selected.size) out.push({ label: "Select all", keys: "A", run: selectAll });
   return out;
@@ -2428,16 +2513,230 @@ window.addEventListener("pointerup", () => {
   afterSelection();
 });
 
+// ---------- your own shortcuts (Settings) ----------
+function runAction(id: string): void {
+  const ed = edit;
+  const R: Record<string, () => unknown> = {
+    open: doOpen, save: () => doSave(false), saveAs: () => doSave(true), test: () => doTest("start"), testHere: () => doTest("here"),
+    undo: () => undo(false), redo: () => undo(true),
+    grab: () => startModal("grab"), rotate: () => startModal("rotate"), scale: () => startModal("scale"),
+    toolSelect: () => setTool("select"), toolMove: () => setTool("move"), toolRotate: () => setTool("rotate"), toolScale: () => setTool("scale"),
+    duplicate: () => duplicate(false), dupGrab: () => duplicate(true), repeat: () => repeatLast(1), delete: deleteSelection,
+    copy: copySelection, paste, cut: () => { copySelection(); deleteSelection(); },
+    selectAll, selectNone: () => { if (armedPrefab) armPrefab(null); else setSelection([]); }, invert: invertSelection,
+    selectMenu: () => openMenu(lastMouse.x, lastMouse.y, selectItems()), selectLinked, focus: frameSelection, drop: dropToGround,
+    hide: hideSelected, isolate, unhide: unhideAll, mirror: () => openMenu(lastMouse.x, lastMouse.y, mirrorItems()), wire: toggleWire, editShape: enterEdit,
+    editDone: () => exitEdit(true), edges: () => setSelMode("edge"), faces: () => setSelMode("face"),
+    eMove: () => ed?.startModal("move"), eRotate: () => ed?.startModal("rotate"), eScale: () => ed?.startModal("scale"),
+    extrude: () => ed?.startModal("extrude"), inset: () => ed?.startModal("inset"), bevel: () => ed?.startModal("bevel"),
+    loopCut: () => setTool("cut"), bridge: () => ed?.bridge(), selectLoop: () => ed?.selectLoop(), deletePart: () => ed?.deleteParts(),
+  };
+  R[id]?.();
+  placeGizmo(); refreshActions();
+}
+let capturingKey = false;
+window.addEventListener("keydown", (e) => {
+  if (capturingKey) return;
+  if (document.getElementById("settingsOverlay")) {
+    // the dialog is open: keys don't reach the level behind it (Esc closes the dialog)
+    if (e.key !== "Escape" && !["INPUT", "SELECT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) e.stopImmediatePropagation();
+    return;
+  }
+  if (!Object.keys(settings.keys).length) return;
+  const t = e.target as HTMLElement;
+  if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
+  if (modal || edit?.modal || gizmo.dragging || rig.busy || stroke) return;
+  const combo = comboOf(e);
+  if (!combo) return;
+  const here = ACTIONS.filter((a) => a.ctx === "always" || a.ctx === (edit ? "edit" : "object"));
+  const mine = here.find((a) => settings.keys[a.id] === combo);
+  if (mine) {
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (mine.ctx === "always" || level) runAction(mine.id);
+    return;
+  }
+  // the old key of a shortcut you moved no longer does that (unless another action still uses it)
+  if (combo === "Escape") return;
+  const moved = here.find((a) => a.id in settings.keys && defaultsFor(a, settings.keymap).includes(combo));
+  if (moved && !here.some((a) => !(a.id in settings.keys) && defaultsFor(a, settings.keymap).includes(combo))) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
+
+// ---------- Settings dialog ----------
+let settingsTab: "controls" | "shortcuts" | "interface" | "editing" = "controls";
+function applyInterfaceSettings(): void {
+  document.body.classList.toggle("no-actionbar", !settings.showActionBar);
+  document.body.classList.toggle("no-mousehint", !settings.showMouseHint);
+  rig.flySpeed = settings.moveSpeed;
+  applyUiScale();
+  if (!settings.hoverOutline) setHover(null);
+}
+rig.speedChanged = () => saveSettings();
+function openSettings(): void {
+  document.getElementById("settingsOverlay")?.remove();
+  const ov = document.createElement("div"); ov.id = "settingsOverlay";
+  const box = document.createElement("div"); box.className = "settings";
+  ov.append(box);
+  ov.addEventListener("pointerdown", (e) => { if (e.target === ov) close(); });
+  const close = () => { ov.remove(); window.removeEventListener("keydown", escClose, true); renderKeys(); syncToolbar(); refreshActions(); placeGizmo(); };
+  const escClose = (e: KeyboardEvent) => { if (e.key === "Escape" && !capturingKey) { e.stopImmediatePropagation(); close(); } };
+  window.addEventListener("keydown", escClose, true);
+  const save = () => { saveSettings(); applyInterfaceSettings(); };
+
+  const draw = () => {
+    box.textContent = "";
+    const head = document.createElement("header");
+    head.innerHTML = "<h2>Settings</h2>";
+    const x = document.createElement("button"); x.textContent = "Close"; x.onclick = close; head.append(x);
+    const tabs = document.createElement("div"); tabs.className = "stabs";
+    for (const [id, name] of [["controls", "Camera & controls"], ["shortcuts", "Shortcuts"], ["interface", "Interface"], ["editing", "Editing & testing"]] as const) {
+      const b = document.createElement("button"); b.textContent = name; b.classList.toggle("on", settingsTab === id);
+      b.onclick = () => { settingsTab = id; draw(); };
+      tabs.append(b);
+    }
+    const body = document.createElement("div"); body.className = "sbody";
+    const h = (t: string) => body.append(Object.assign(document.createElement("h4"), { textContent: t }));
+    const row = (label: string, input: HTMLElement, extra?: HTMLElement, note?: string) => {
+      const r = document.createElement("div"); r.className = "srow";
+      r.append(Object.assign(document.createElement("span"), { textContent: label }), input, extra ?? document.createElement("span"));
+      if (note) r.append(Object.assign(document.createElement("div"), { className: "note", textContent: note }));
+      body.append(r);
+    };
+    const slider = (label: string, min: number, max: number, step: number, get: () => number, set: (v: number) => void, unit = "") => {
+      const wrap = document.createElement("div"); wrap.style.display = "flex"; wrap.style.gap = "8px"; wrap.style.alignItems = "center";
+      const inp = document.createElement("input"); inp.type = "range"; inp.min = String(min); inp.max = String(max); inp.step = String(step); inp.value = String(get());
+      const out = document.createElement("span"); out.style.minWidth = "52px"; out.textContent = `${get()}${unit}`;
+      inp.oninput = () => { set(parseFloat(inp.value)); out.textContent = `${inp.value}${unit}`; save(); };
+      wrap.append(inp, out);
+      row(label, wrap);
+    };
+    const check = (label: string, get: () => boolean, set: (v: boolean) => void, note?: string) => {
+      const c = document.createElement("input"); c.type = "checkbox"; c.checked = get();
+      c.onchange = () => { set(c.checked); save(); };
+      row(label, c, undefined, note);
+    };
+    const select = (label: string, opts: [string, string][], get: () => string, set: (v: string) => void) => {
+      const s = document.createElement("select");
+      for (const [v, n] of opts) s.add(new Option(n, v));
+      s.value = get();
+      s.onchange = () => { set(s.value); save(); draw(); };
+      row(label, s);
+    };
+    const number = (label: string, step: number, min: number, get: () => number, set: (v: number) => void) => {
+      const i = document.createElement("input"); i.type = "number"; i.step = String(step); i.min = String(min); i.value = String(get());
+      i.onchange = () => { const v = parseFloat(i.value); if (Number.isFinite(v) && v >= min) { set(v); save(); } else i.value = String(get()); };
+      row(label, i);
+    };
+    /** A button that waits for the next key press. */
+    const keyButton = (current: string, changed: boolean, onKey: (combo: string) => void) => {
+      const b = document.createElement("button"); b.className = "keybtn" + (changed ? " changed" : "");
+      b.textContent = prettyCombo(current);
+      b.title = "Click, then press the new key (Esc cancels)";
+      b.onclick = () => {
+        capturingKey = true;
+        b.classList.add("wait"); b.textContent = "Press a key…";
+        const grab = (e: KeyboardEvent) => {
+          const combo = comboOf(e);
+          if (!combo) return;
+          e.preventDefault(); e.stopImmediatePropagation();
+          window.removeEventListener("keydown", grab, true);
+          setTimeout(() => { capturingKey = false; }, 0);
+          if (combo !== "Escape") onKey(combo);
+          draw();
+        };
+        window.addEventListener("keydown", grab, true);
+      };
+      return b;
+    };
+    const mini = (text: string, title: string, fn: () => void) => { const b = document.createElement("button"); b.className = "mini"; b.textContent = text; b.title = title; b.onclick = fn; return b; };
+
+    if (settingsTab === "controls") {
+      h("Layout");
+      select("Keys and mouse", [["shredsauce", "Shredsauce layout (WASD, right-drag to look)"], ["blender", "Blender keys"], ["unity", "Unity keys"]], () => settings.keymap, (v) => {
+        ($("keymap") as HTMLSelectElement).value = v; $("keymap").dispatchEvent(new Event("change"));
+      });
+      h("Camera");
+      slider("Move speed (WASD / fly)", 5, 300, 5, () => settings.moveSpeed, (v) => { settings.moveSpeed = v; });
+      slider("Look sensitivity (right-drag)", 0.2, 3, 0.1, () => settings.lookSens, (v) => { settings.lookSens = v; }, "×");
+      slider("Orbit sensitivity", 0.2, 3, 0.1, () => settings.orbitSens, (v) => { settings.orbitSens = v; }, "×");
+      slider("Zoom speed (wheel)", 0.2, 3, 0.1, () => settings.zoomSpeed, (v) => { settings.zoomSpeed = v; }, "×");
+      check("Invert up/down when looking", () => settings.invertY, (v) => { settings.invertY = v; });
+      h("Camera keys");
+      const used = (c: string, except: string) => CAMERA_KEYS.find((k) => k.id !== except && settings.camKeys[k.id] === c)?.label;
+      for (const k of CAMERA_KEYS) {
+        const cur = settings.camKeys[k.id] ?? k.def;
+        const clash = used(cur, k.id);
+        row(k.label, keyButton(cur, cur !== k.def, (c) => { settings.camKeys[k.id] = c; save(); }),
+          cur !== k.def ? mini("↺", "Back to " + prettyCombo(k.def), () => { settings.camKeys[k.id] = k.def; save(); draw(); }) : undefined,
+          clash ? `Same key as "${clash}"` : undefined);
+      }
+      body.append(Object.assign(document.createElement("div"), { className: "muted", textContent: "Camera keys move the camera all the time in the Shredsauce layout, and while you hold the right mouse button in the others. Shift moves 3× faster." }));
+    } else if (settingsTab === "shortcuts") {
+      body.append(Object.assign(document.createElement("div"), { className: "muted", textContent: `Shortcuts for the ${({ shredsauce: "Shredsauce layout", blender: "Blender keys", unity: "Unity keys" })[settings.keymap]}. Click a key to change it. A changed key replaces the old one.` }));
+      const keyOf = (a: KeyAction) => (a.id in settings.keys ? settings.keys[a.id]! : defaultsFor(a, settings.keymap)[0] ?? "");
+      for (const group of ["General", "Objects", "Shape editing"] as const) {
+        h(group);
+        for (const a of ACTIONS.filter((x) => x.group === group)) {
+          const cur = keyOf(a);
+          const changed = a.id in settings.keys;
+          const clash = cur ? ACTIONS.find((o) => o !== a && (o.ctx === a.ctx || o.ctx === "always" || a.ctx === "always") && keyOf(o) === cur) : undefined;
+          const camClash = cur && settings.keymap === "shredsauce" && a.ctx !== "always" && Object.values(settings.camKeys).includes(cur) ? "a camera key" : "";
+          const tools = document.createElement("span");
+          if (changed) tools.append(mini("↺", "Back to the built-in key", () => { delete settings.keys[a.id]; save(); draw(); }));
+          if (cur) tools.append(mini("×", "No key for this", () => { settings.keys[a.id] = ""; save(); draw(); }));
+          row(a.label, keyButton(cur, changed, (c) => { settings.keys[a.id] = c; save(); }), tools,
+            clash ? `Same key as "${clash.label}"` : camClash ? `Same key as ${camClash} (this shortcut wins)` : undefined);
+        }
+      }
+    } else if (settingsTab === "interface") {
+      h("Look");
+      select("Interface size", [["1", "100%"], ["1.15", "115%"], ["1.3", "130%"], ["1.5", "150%"]], () => String(settings.uiScale || 1), (v) => { settings.uiScale = parseFloat(v); });
+      check("Outline objects under the mouse", () => settings.hoverOutline, (v) => { settings.hoverOutline = v; });
+      check("Buttons under the viewport (action bar)", () => settings.showActionBar, (v) => { settings.showActionBar = v; }, "Everything on it is also in the right-click menu.");
+      check("Mouse hints in the status bar", () => settings.showMouseHint, (v) => { settings.showMouseHint = v; });
+      h("Moving things");
+      select("Arrows follow", [["local", "The object's own axes (like the game)"], ["global", "World axes"]], () => settings.orientation, (v) => { settings.orientation = v as "local" | "global"; });
+    } else {
+      h("Snapping steps");
+      number("Move step", 0.01, 0.001, () => settings.snap.move, (v) => { settings.snap.move = v; });
+      number("Rotate step (degrees)", 1, 0.1, () => settings.snap.rotate, (v) => { settings.snap.rotate = v; });
+      number("Scale step", 0.01, 0.001, () => settings.snap.scale, (v) => { settings.snap.scale = v; });
+      h("Edit shape");
+      number("Precision (how far blocks may stick out at sharp corners)", 0.01, 0.005, () => settings.precision, (v) => { settings.precision = v; });
+      select("Start by clicking", [["face", "Faces"], ["edge", "Edges"]], () => settings.selMode, (v) => { settings.selMode = v as "edge" | "face"; });
+      h("Testing");
+      select("Test button starts", [["start", "From the start"], ["here", "From here (middle of the view)"], ["feature", "Before the selected feature"]], () => settings.testFrom, (v) => { settings.testFrom = v as "start" | "here" | "feature"; syncTestButton(); });
+      number("Run-up before a feature", 1, 1, () => settings.runUp, (v) => { settings.runUp = v; });
+    }
+    const foot = document.createElement("footer");
+    const resetKeys = mini("Reset shortcuts", "Back to the built-in keys (camera keys too)", () => {
+      if (!confirm("Put every shortcut and camera key back to the built-in ones?")) return;
+      settings.keys = {}; settings.camKeys = { ...DEFAULT_SETTINGS().camKeys }; save(); draw();
+    });
+    const resetAll = mini("Reset all settings", "Everything on every tab back to how it started", () => {
+      if (!confirm("Put all settings back to how they started? (Your levels and saved parts aren't touched.)")) return;
+      Object.assign(settings, DEFAULT_SETTINGS()); save(); ($("keymap") as HTMLSelectElement).value = settings.keymap; draw();
+    });
+    const left = document.createElement("span"); left.append(resetKeys, resetAll);
+    foot.append(left, Object.assign(document.createElement("span"), { className: "muted", textContent: "Changes save straight away." }));
+    box.append(head, tabs, body, foot);
+  };
+  draw();
+  document.body.append(ov);
+}
+$("btnSettings").onclick = openSettings;
+
 // ---------- wire up ----------
 $("btnOpen").onclick = doOpen;
 $("btnSave").onclick = () => doSave(false);
 $("btnSaveAs").onclick = () => doSave(true);
 $("btnUndo").onclick = () => undo(false);
 $("btnRedo").onclick = () => undo(true);
-$("btnTest").onclick = doTest;
+$("btnTest").onclick = () => doTest();
+$("btnTestMenu").onclick = (e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); testMenu(r.left, r.bottom + 4); };
+syncTestButton();
 window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 
-applyUiScale();
+applyInterfaceSettings();
 syncToolbar();
 renderKeys();
 refreshActions();
@@ -2463,6 +2762,8 @@ renderLevelPanel();
   knobs: () => knobInfo.map((k) => ({ axis: k.axis, pos: k.pos.toArray(), n: k.n.toArray() })),
   unityEuler, saveAsPart,
   readBack: (b: Uint8Array) => readLevel(b),
+  threePosOf: (u: [number, number, number]) => toThreePos(u).toArray(),
+  testStart: (f: TestFrom) => { const r = testStart(f); return r && { pos: fromThreePos(r.pos), dir: r.dir.toArray() }; },
   insert: (objs: LevelObject[]) => { if (level) { history.push("Add", level.objects); insertObjects(objs); markDirty(); } },
   terrainHeight,
   validate: () => (level ? validateLevel(level) : []),

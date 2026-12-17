@@ -16,7 +16,9 @@ const _a = new THREE.Vector3(), _b = new THREE.Vector3();
 export function tolFor(pts: V[]): number {
   const box = new THREE.Box3().setFromPoints(pts);
   const size = box.getSize(_a).length();
-  return Math.max(1e-6, size * 2e-6);
+  // far from the origin, saved (32-bit) coordinates carry more rounding: allow for it
+  const far = Math.max(Math.abs(box.min.x), Math.abs(box.min.y), Math.abs(box.min.z), Math.abs(box.max.x), Math.abs(box.max.y), Math.abs(box.max.z));
+  return Math.max(1e-6, size * 2e-6, far * 4e-7);
 }
 
 /** Indices of the points that are corners of the convex hull (fast pre-pass for big point sets). */
@@ -24,10 +26,15 @@ export function extremePoints(pts: V[]): number[] {
   if (pts.length <= 24) return pts.map((_, i) => i);
   try {
     const h = new ConvexHull().setFromPoints(pts);
+    const index = new Map(pts.map((p, i) => [p, i] as const));
     const keep = new Set<number>();
-    for (const v of h.vertices) {
-      const i = pts.indexOf(v.point);
-      if (i >= 0) keep.add(i);
+    for (const f of h.faces) {
+      let e = f.edge;
+      do {
+        const i = index.get(e.head().point);
+        if (i !== undefined) keep.add(i);
+        e = e.next;
+      } while (e !== f.edge);
     }
     return keep.size >= 4 ? [...keep] : pts.map((_, i) => i);
   } catch {
@@ -188,3 +195,9 @@ export function pointInFace(pts: V[], f: HFace, p: V, tol: number): boolean {
   }
   return true;
 }
+
+/**
+ * Remove tiny facets from a convex shape: any face that could be dropped while the shape grows by
+ * at most `tol` is dropped (the shape becomes the intersection of the remaining face planes).
+ * Undoes the 2 cm pull-backs and similar slivers when blocks are turned back into an editable shape.
+ */

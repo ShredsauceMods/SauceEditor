@@ -19,6 +19,7 @@ A standalone level editor for [Shredsauce](https://shredsauce.com/), plus the to
    - **Build** (top of the object list): kicker, quarter pipe and hill/roller made of slabs in one click. Set height, angle, width and number of slabs, then click in the level.
    - **My parts**: select objects, **More → Save as part**, then place them again in any level. Export/Import shares them as a file.
    - **Terrain tab**: raise/lower (Shift flips), flatten, smooth and paint brushes with Size, Amount and three brush shapes (`[`/`]` resize), and **Slope up/down** for the whole hill (objects can move with the ground). Each stroke is one undo. The tree tool needs a capture before it can work.
+   - **⚙ Settings** (top right): change any shortcut and the camera keys, camera move speed, look/orbit sensitivity, zoom speed and invert, interface size, which helpers show, snapping steps and testing options. Changes save straight away; Reset puts them back.
    - Every action has a button: the **action bar** under the viewport shows what you can do with the current selection (with its key), and **right-click** opens the same list plus copy, hide and frame. Hovering an object outlines it in blue.
    - **Snap** (toggle, or hold `Ctrl` to flip it): Grid steps, Corners (lines objects up corner-to-corner and edge-to-edge), or Surface (drops objects onto whatever's under the cursor, optionally tilted to it).
    - Global/Local axes and Median/Individual pivot are in the viewport bar. `End` drops objects to the ground; the properties panel aligns and spreads several objects.
@@ -34,9 +35,14 @@ A standalone level editor for [Shredsauce](https://shredsauce.com/), plus the to
    - The **Outliner** tab lists every object by type, with search, hide and lock. `H` hides, `Shift+H` shows only the selection, `Alt+H` shows everything.
    - `Ctrl+C`/`Ctrl+V` copy and paste (also between levels), `Ctrl+D` duplicates, `Shift+G` selects every object of the same type. The **Edit** menu lists all of it.
 5. **Test in game:**
-   - In the helper's page, under **Test slot**, pick one of your levels (a throwaway one is best) and tick **Use test slot**.
-   - In Sauce Editor, click **Test in game**.
-   - In Shredsauce, open (or reload) that level. You're riding your edits. Only you see them; nothing is uploaded.
+   - In the helper's page, under **Test slot**, pick one of your levels (a throwaway one is best) and tick **Use test slot**. You only do this once.
+   - In Sauce Editor, press **Test in game** (`Ctrl+T`). The ▾ next to it picks where the ride starts:
+     - **From the start**: the level's real start.
+     - **From here** (`Ctrl+Shift+T`): on the ground in the middle of your view, facing where the camera looks.
+     - **Before the selected feature**: a run-up (30 by default) before what you selected, coming from the camera's side.
+     Only the test copy is changed; the level you save keeps its real start.
+   - The game tab comes to the front with a short note. Open your test-slot level again from the game's level list. There's no page reload, so you stay signed in. Only you see the test version; nothing is uploaded.
+   - `Alt+Shift+E` in the game takes you back to the editor (change it at `chrome://extensions/shortcuts`). Untick **Bring the game forward on Test** in the helper if you'd rather switch yourself.
 6. **Keep it:** open the test-slot level in the game's own editor while the test slot is on, and save it there (public or private).
    That's the only step that uploads anything, and it's the game's own save button.
 

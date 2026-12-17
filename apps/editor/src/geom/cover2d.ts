@@ -13,6 +13,8 @@ export interface Rect2 {
   cx: number; cy: number; // center
   ux: number; uy: number; // unit direction of the width
   w: number; h: number; // width along u, height along v = (-uy, ux)
+  /** Covers slivers next to a slanted edge and overlaps the strips (so its end faces get pulled back). */
+  band?: boolean;
 }
 type P = [number, number];
 
@@ -213,12 +215,12 @@ function band(poly: P[], a: P, b: P, D: number, opts: CoverOpts): Rect2[] | null
   const fit = (x0: number, x1: number): Rect2 | null | "skip" => {
     const r = req(x0, x1);
     if (r <= opts.eps * 0.5) return "skip"; // only a sliver thinner than the tolerance is left here
-    if (opts.ok(rect(x0, x1, D))) return rect(x0, x1, D);
+    if (opts.ok(rect(x0, x1, D))) return { ...rect(x0, x1, D), band: true };
     const lo = Math.max(r - opts.eps * 0.75, Math.min(r, opts.eps * 0.1));
     if (!opts.ok(rect(x0, x1, lo))) return null;
     let good = lo, bad = D;
     for (let k = 0; k < 10; k++) { const m = (good + bad) / 2; if (opts.ok(rect(x0, x1, m))) good = m; else bad = m; }
-    return rect(x0, x1, good);
+    return { ...rect(x0, x1, good), band: true };
   };
   // Greedy from each end toward the middle: the longest piece that fits, then the next.
   const out: Rect2[] = [];

@@ -26,6 +26,11 @@ export interface DecomposeOpts {
   hidden?: (f: HFace, pts: V[]) => boolean;
   minThickness?: number;
   maxShell?: number;
+  /**
+   * How far overlapping pieces are pulled back from a face they share with another piece, so two
+   * faces never sit in the same spot (that flickers or shows dark stripes in the game). Default 2 cm.
+   */
+  recess?: number;
 }
 
 /** 27 sample points of a box: corners, edge middles, face middles, center. */
@@ -78,11 +83,13 @@ export function decomposeCell(ptsIn: V[], opts: DecomposeOpts): BoxOut[] {
     const { t1, t2 } = planeBasis(n);
     const origin = n.clone().multiplyScalar(prism.end.d); // point on the end plane
     const poly = prism.end.idx.map((i) => [pts[i]!.dot(t1), pts[i]!.dot(t2)] as [number, number]);
+    const recess = Math.min(opts.recess ?? 0.02, eps, L / 4);
     const toBox = (r: Rect2): BoxOut => {
       const x = t1.clone().multiplyScalar(r.ux).addScaledVector(t2, r.uy);
       const y = t1.clone().multiplyScalar(-r.uy).addScaledVector(t2, r.ux);
       const center = origin.clone().addScaledVector(t1, r.cx).addScaledVector(t2, r.cy).addScaledVector(n, -L / 2);
-      return { center, q: basisQuat(x, y, n.clone()), size: new THREE.Vector3(r.w, r.h, L) };
+      // Bands overlap the strips on the two end faces: pull their ends back so only one face shows.
+      return { center, q: basisQuat(x, y, n.clone()), size: new THREE.Vector3(r.w, r.h, r.band ? L - 2 * recess : L) };
     };
     // Prefer strips along an edge that rests on something hidden (the ground), else the longest.
     let dir: [number, number] | undefined;
@@ -127,7 +134,16 @@ export function decomposeCell(ptsIn: V[], opts: DecomposeOpts): BoxOut[] {
       return good;
     };
     const rects = cover2D(poly, { eps, ok: (r) => thickest(r) >= minT });
-    for (const r of rects) if (r.w > 1e-6 && r.h > 1e-6) out.push(slab(r, thickest(r)));
+    const recess = Math.min(opts.recess ?? 0.02, eps);
+    for (const r of rects) {
+      if (!(r.w > 1e-6 && r.h > 1e-6)) continue;
+      const t = thickest(r);
+      if (!r.band || t <= recess * 2) { out.push(slab(r, t)); continue; }
+      // a band overlapping strips on this face: sink it slightly below the face
+      const b = slab(r, t - recess);
+      b.center.addScaledVector(f.n, -recess);
+      out.push(b);
+    }
   }
   const core = coreBox(pts, faces, tol);
   if (core) out.push(core);

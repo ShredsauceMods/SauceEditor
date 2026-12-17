@@ -15,6 +15,21 @@ export interface Settings {
   precision: number;
   /** Size of panels and buttons (1 = 100%). */
   uiScale: number;
+  /** Where Test in game starts the ride, and how far before a selected feature. */
+  testFrom: "start" | "here" | "feature";
+  runUp: number;
+  /** Shortcuts you changed: action id -> key ("" = no key). */
+  keys: Record<string, string>;
+  /** Camera movement keys. */
+  camKeys: Record<string, string>;
+  moveSpeed: number;
+  lookSens: number;
+  orbitSens: number;
+  zoomSpeed: number;
+  invertY: boolean;
+  hoverOutline: boolean;
+  showActionBar: boolean;
+  showMouseHint: boolean;
   selMode: "edge" | "face";
   /** Tool used in edit mode (separate, so the gizmo doesn't cover the edges you want to click). */
   editTool: "select" | "move" | "rotate" | "scale";
@@ -29,6 +44,18 @@ const DEFAULTS: Settings = {
   wireframe: false,
   precision: 0.05,
   uiScale: 1,
+  testFrom: "start",
+  runUp: 30,
+  keys: {},
+  camKeys: { forward: "KeyW", back: "KeyS", left: "KeyA", right: "KeyD", down: "KeyQ", up: "KeyE" },
+  moveSpeed: 60,
+  lookSens: 1,
+  orbitSens: 1,
+  zoomSpeed: 1,
+  invertY: false,
+  hoverOutline: true,
+  showActionBar: true,
+  showMouseHint: true,
   selMode: "face",
   editTool: "select",
 };
@@ -40,7 +67,7 @@ function load(): Settings {
     const raw = localStorage.getItem(KEY);
     if (!raw) return structuredClone(DEFAULTS);
     const s = JSON.parse(raw);
-    const out = { ...structuredClone(DEFAULTS), ...s, snap: { ...DEFAULTS.snap, ...(s.snap ?? {}) } };
+    const out = { ...structuredClone(DEFAULTS), ...s, snap: { ...DEFAULTS.snap, ...(s.snap ?? {}) }, camKeys: { ...DEFAULTS.camKeys, ...(s.camKeys ?? {}) }, keys: { ...(s.keys ?? {}) } };
     if (!["select", "move", "rotate", "scale"].includes(out.tool)) out.tool = "move";
     return out;
   } catch {
@@ -48,6 +75,7 @@ function load(): Settings {
   }
 }
 
+export const DEFAULT_SETTINGS = (): Settings => structuredClone(DEFAULTS);
 export const settings: Settings = load();
 const listeners = new Set<() => void>();
 
