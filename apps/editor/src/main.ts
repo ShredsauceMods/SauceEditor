@@ -13,7 +13,26 @@ import { heightBrush, paintBrush, slopeTerrain, refreshTerrainMesh, falloff, typ
 import { layerColor } from "./terrain";
 import { openDialog, saveBytes, sendToTestSlot, fromBytes, isTauri, type OpenedFile } from "./io";
 import { settings, saveSettings, DEFAULT_SETTINGS, type Tool } from "./settings";
-import { ACTIONS, CAMERA_KEYS, comboOf, prettyCombo, defaultsFor, type KeyAction } from "./keybinds";
+import { ACTIONS, CAMERA_KEYS, comboOf, prettyCombo, defaultsFor, IS_MAC, type KeyAction } from "./keybinds";
+
+// On a Mac, every key name in the interface says ⌘/⌥ instead of Ctrl/Alt (Cmd does what Ctrl does)
+if (IS_MAC) {
+  const mac = (t: string) => t.replace(/\bCtrl(?=\+|\b)/g, "⌘").replace(/\bAlt(?=\+)/g, "⌥");
+  const KEYISH = /\bCtrl\b|\bAlt\+/;
+  const fix = (root: Node) => {
+    if (root.nodeType === Node.TEXT_NODE) {
+      if (KEYISH.test(root.nodeValue ?? "") && !(root.parentElement?.closest("input, textarea"))) root.nodeValue = mac(root.nodeValue ?? "");
+      return;
+    }
+    if (!(root instanceof Element)) return;
+    for (const el of [root, ...root.querySelectorAll("[title]")]) if (el.hasAttribute("title") && KEYISH.test(el.getAttribute("title")!)) el.setAttribute("title", mac(el.getAttribute("title")!));
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) fix(n);
+  };
+  fix(document.body);
+  new MutationObserver((ms) => { for (const m of ms) { if (m.type === "characterData") fix(m.target); else m.addedNodes.forEach(fix); } })
+    .observe(document.body, { childList: true, subtree: true, characterData: true });
+}
 import { Gizmo } from "./gizmo";
 import { PointSnapper, snapPointsOfBox, stepSnap } from "./snapping";
 import { Outliner } from "./outliner";

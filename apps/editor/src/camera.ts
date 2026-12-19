@@ -39,7 +39,12 @@ export class CameraRig {
       if (this.walkKey(e)) { this.keys.add(e.code); e.preventDefault(); }
       else if (e.code === "ShiftLeft" || e.code === "ShiftRight") this.keys.add(e.code); // hold Shift while moving: faster
     });
-    window.addEventListener("keyup", (e) => this.keys.delete(e.code));
+    window.addEventListener("keyup", (e) => {
+      this.keys.delete(e.code);
+      // macOS sends no key-up for keys let go while Cmd is held, so a camera key could stay "down"
+      if (e.key === "Meta") this.keys.clear();
+    });
+    window.addEventListener("keydown", (e) => { if (e.key === "Meta") this.keys.clear(); });
     window.addEventListener("blur", () => this.keys.clear());
     this.apply();
   }
@@ -60,7 +65,7 @@ export class CameraRig {
     if (e.button === 0 && e.altKey) {
       this.dragging = "orbit";
     } else if (e.button === 1) {
-      this.dragging = unity ? "pan" : e.shiftKey ? "pan" : e.ctrlKey ? "zoom" : "orbit";
+      this.dragging = unity ? "pan" : e.shiftKey ? "pan" : e.ctrlKey || e.metaKey ? "zoom" : "orbit";
     } else if (e.button === 2 && e.altKey) {
       this.dragging = "zoom";
     } else if (e.button === 2) {

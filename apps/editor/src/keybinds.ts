@@ -90,7 +90,10 @@ export function comboOf(e: KeyboardEvent): string | null {
 }
 
 /** "Ctrl+Shift+KeyT" → "Ctrl+Shift+T" */
+/** Running on a Mac (the app's window or Safari)? Ctrl shortcuts are Cmd there. */
+export const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(`${navigator.platform} ${navigator.userAgent}`);
+
 export function prettyCombo(c: string): string {
   if (!c) return "—";
-  return c.split("+").map((p) => p.replace(/^Key/, "").replace(/^Digit/, "").replace(/^Numpad(.+)/, "Num $1").replace("Decimal", ".").replace("Escape", "Esc").replace("Delete", "Del").replace("ArrowUp", "↑").replace("ArrowDown", "↓").replace("ArrowLeft", "←").replace("ArrowRight", "→").replace("Space", "Space")).join("+");
+  return c.split("+").map((p) => (IS_MAC ? p.replace(/^Ctrl$/, "⌘").replace(/^Alt$/, "⌥").replace(/^Shift$/, "⇧") : p)).map((p) => p.replace(/^Key/, "").replace(/^Digit/, "").replace(/^Numpad(.+)/, "Num $1").replace("Decimal", ".").replace("Escape", "Esc").replace("Delete", "Del").replace("ArrowUp", "↑").replace("ArrowDown", "↓").replace("ArrowLeft", "←").replace("ArrowRight", "→").replace("Space", "Space")).join("+");
 }
