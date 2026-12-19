@@ -35,10 +35,14 @@ jobs:
         include:
           - os: windows-latest
             name: windows
+            target: ""
           - os: macos-latest
             name: macos
+            # one app for both Apple Silicon (M1–M4) and older Intel Macs
+            target: universal-apple-darwin
           - os: ubuntu-22.04
             name: linux
+            target: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -46,6 +50,8 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.name == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: swatinem/rust-cache@v2
         with: { workspaces: "apps/editor/src-tauri -> target" }
       - name: Linux build libraries
@@ -55,7 +61,27 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf
       - run: npm ci
       - name: Build app
-        run: npm run tauri --workspace @sauce/editor -- build
+        shell: bash
+        run: npm run tauri --workspace @sauce/editor -- build ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+
+      # Start the real app on a fresh machine and make sure it runs: its local server answers,
+      # and (Mac) it's one app for both chip types and signed so macOS won't call it "damaged".
+      - name: Launch check (macOS)
+        if: matrix.name == 'macos'
+        shell: bash
+        run: |
+          APP="apps/editor/src-tauri/target/universal-apple-darwin/release/bundle/macos/Sauce Editor.app"
+          BIN="$APP/Contents/MacOS/sauce-editor"
+          lipo -archs "$BIN" | tee /dev/stderr | grep -q arm64
+          lipo -archs "$BIN" | grep -q x86_64
+          codesign --verify --deep --verbose=2 "$APP"
+          "$BIN" & PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:47615/status; then echo; echo "app is running"; break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:47615/status > /dev/null
+          kill $PID
       - name: Collect files
         shell: bash
         run: |
@@ -65,7 +91,7 @@ jobs:
             cp "$T/sauce-editor.exe" "out/SauceEditor.exe"
             cp $T/bundle/nsis/*.exe "out/SauceEditor-setup.exe" || true
           elif [ "${{ matrix.name }}" = macos ]; then
-            cp $T/bundle/dmg/*.dmg out/SauceEditor-mac.dmg || true
+            cp apps/editor/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg out/SauceEditor-mac.dmg
           else
             cp $T/bundle/appimage/*.AppImage out/SauceEditor-linux.AppImage || true
             cp $T/bundle/deb/*.deb out/SauceEditor-linux.deb || true
@@ -75,6 +101,18 @@ jobs:
         with:
           name: sauce-editor-${{ matrix.name }}
           path: out/*
+      # Runs after the upload so a hiccup on GitHub's machine can't hold back the .exe (it still shows as failed)
+      - name: Launch check (Windows)
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "apps/editor/src-tauri/target/release/sauce-editor.exe" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:47615/status; Write-Output $r.Content; $ok = $true; break } catch { Start-Sleep 1 }
+          }
+          Stop-Process -Id $p.Id -Force
+          if (-not $ok) { throw "the app did not start" }
 
   extension:
     runs-on: ubuntu-latest
@@ -105,6 +143,9 @@ jobs:
           body: |
             **Windows:** download `SauceEditor.exe` and double-click it. No install needed.
             The first time, Windows may say it protected your PC (the app isn't code-signed yet): click **More info → Run anyway**.
+
+            **Mac:** download `SauceEditor-mac.dmg`, open it and drag **Sauce Editor** into Applications. It works on Apple Silicon and Intel Macs.
+            The first time, macOS will say it can't check the app for malware (it isn't notarized yet): click **Done**, then open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Sauce Editor. You only do this once.
 
             **Test in game** also needs the browser extension: unzip `SauceEditor-extension.zip`, open `chrome://extensions`, turn on Developer mode, click **Load unpacked** and pick the unzipped folder.
 
