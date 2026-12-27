@@ -7,13 +7,13 @@
 //   i32 splatW | i32 splatH | i32 ? | i32 layers | i32[layers] layerIds | f32[splatW*splatH*layers]
 //   i32 n | n * 48 bytes (not decoded yet)
 //   i32 objectCount | objects: i32 id | string path | f32 pos[3] | f32 rot[4] | f32 scale[3]
-//                     | u8 flag | u8 hasColor | [f32 rgb[3] if hasColor] | i32 ? (0-3 seen) | u8 ?
+//                     | u8 flag | u8 hasColor | [f32 rgb[3] if hasColor] | i32 concrete type | u8 ?
 //   i32 trailing (0 in all samples so far)
 
-export function readString(dv, u8, p) {
+function readString(u8, p) {
   let len = 0, shift = 0, b;
   do { b = u8[p++]; len |= (b & 0x7f) << shift; shift += 7; } while (b & 0x80 && shift < 35);
-  return { s: new TextDecoder().decode(u8.subarray(p, p + len)), next: p + len, len };
+  return { s: new TextDecoder().decode(u8.subarray(p, p + len)), next: p + len };
 }
 
 export function summarizeLevel(buf) {
@@ -47,7 +47,7 @@ export function summarizeLevel(buf) {
     let found = 0;
     for (let i = 0; i < count; i++) {
       p += 4; // id
-      const { s: path, next } = readString(dv, u8, p);
+      const { s: path, next } = readString(u8, p);
       p = next + 40;
       const hasColor = u8[p + 1];
       if (hasColor > 1) throw new Error(`unexpected value in object ${i}`);

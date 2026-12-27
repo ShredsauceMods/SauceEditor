@@ -2,8 +2,9 @@ import * as THREE from "three";
 import type { Level, LevelObject } from "@sauce/format";
 import { getModel, type PrefabModel } from "./models";
 import { toThreePos, toThreeQuat } from "./coords";
+import { BOX_EDGES } from "./snapping";
 
-interface Batch { prefab: string; model: PrefabModel; mesh: THREE.InstancedMesh; objects: number[] }
+interface Batch { model: PrefabModel; mesh: THREE.InstancedMesh; objects: number[] }
 
 const _m = new THREE.Matrix4();
 const _p = new THREE.Vector3();
@@ -17,7 +18,6 @@ export class LevelView {
   private batches = new Map<string, Batch>();
   private where: { batch: Batch; instance: number }[] = [];
   private selectionLines = new THREE.Group();
-  private building: Promise<void> | null = null;
   /** Object ids hidden in the viewport (editor-only; not saved in the level). */
   readonly hidden = new Set<number>();
   /** Object ids that can't be selected (editor-only). */
@@ -36,42 +36,38 @@ export class LevelView {
 
   /** Rebuild everything (after open, add, delete, duplicate, undo). */
   async rebuild(level: Level): Promise<void> {
-    const run = async () => {
-      const byPrefab = new Map<string, number[]>();
-      level.objects.forEach((o, i) => {
-        let list = byPrefab.get(o.prefab);
-        if (!list) byPrefab.set(o.prefab, (list = []));
-        list.push(i);
+    const byPrefab = new Map<string, number[]>();
+    level.objects.forEach((o, i) => {
+      let list = byPrefab.get(o.prefab);
+      if (!list) byPrefab.set(o.prefab, (list = []));
+      list.push(i);
+    });
+    const models = new Map<string, PrefabModel>();
+    await Promise.all([...byPrefab.keys()].map(async (p) => models.set(p, await getModel(p))));
+
+    for (const b of this.batches.values()) { this.group.remove(b.mesh); b.mesh.dispose(); }
+    this.batches.clear();
+    this.where = new Array(level.objects.length);
+
+    for (const [prefab, list] of byPrefab) {
+      const model = models.get(prefab)!;
+      const mesh = new THREE.InstancedMesh(model.geometry, model.material, list.length);
+      mesh.name = prefab;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      const batch: Batch = { model, mesh, objects: list };
+      list.forEach((objIndex, inst) => {
+        this.where[objIndex] = { batch, instance: inst };
+        writeInstance(mesh, inst, level.objects[objIndex]!, this.gone);
       });
-      const models = new Map<string, PrefabModel>();
-      await Promise.all([...byPrefab.keys()].map(async (p) => models.set(p, await getModel(p))));
-
-      for (const b of this.batches.values()) { this.group.remove(b.mesh); b.mesh.dispose(); }
-      this.batches.clear();
-      this.where = new Array(level.objects.length);
-
-      for (const [prefab, list] of byPrefab) {
-        const model = models.get(prefab)!;
-        const mesh = new THREE.InstancedMesh(model.geometry, model.material, list.length);
-        mesh.name = prefab;
-        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        const batch: Batch = { prefab, model, mesh, objects: list };
-        list.forEach((objIndex, inst) => {
-          this.where[objIndex] = { batch, instance: inst };
-          writeInstance(mesh, inst, level.objects[objIndex]!, this.gone);
-        });
-        mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-        mesh.computeBoundingSphere();
-        (model.material as THREE.MeshStandardMaterial).wireframe = this.wire;
-        this.batches.set(prefab, batch);
-        this.group.add(mesh);
-      }
-    };
-    this.building = run();
-    await this.building;
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      (model.material as THREE.MeshStandardMaterial).wireframe = this.wire;
+      this.batches.set(prefab, batch);
+      this.group.add(mesh);
+    }
   }
 
   /** Fast path after moving/rotating/scaling/recoloring existing objects. */
@@ -152,14 +148,13 @@ export class LevelView {
   showSelection(level: Level, selected: Set<number>, limit = 400): void {
     for (const c of this.selectionLines.children) (c as THREE.LineSegments).geometry.dispose();
     this.selectionLines.clear();
-    const EDGES = [[0, 1], [0, 2], [0, 4], [1, 3], [1, 5], [2, 3], [2, 6], [3, 7], [4, 5], [4, 6], [5, 7], [6, 7]] as const;
     const pts: number[] = [];
     let n = 0;
     for (const i of selected) {
       if (n++ >= limit) break;
       const c = this.corners(level, i);
       if (c.length !== 8) continue;
-      for (const [a, b] of EDGES) pts.push(c[a]!.x, c[a]!.y, c[a]!.z, c[b]!.x, c[b]!.y, c[b]!.z);
+      for (const [a, b] of BOX_EDGES) pts.push(c[a]!.x, c[a]!.y, c[a]!.z, c[b]!.x, c[b]!.y, c[b]!.z);
     }
     if (!pts.length) return;
     const g = new THREE.BufferGeometry();

@@ -10,7 +10,7 @@ const LAYER_COLORS: Record<number, [number, number, number]> = {
   3: [0.36, 0.47, 0.27], // grass
   4: [0.52, 0.5, 0.47],  // rock
 };
-const fallback = (id: number): [number, number, number] => LAYER_COLORS[id] ?? [0.6, 0.6, 0.6];
+export const layerColor = (id: number): [number, number, number] => LAYER_COLORS[id] ?? [0.6, 0.6, 0.6];
 
 /** Ground color at heightmap vertex (r, c), mixed from the paint layers. */
 export function vertexColor(level: Level, r: number, c: number): [number, number, number] {
@@ -24,18 +24,15 @@ export function vertexColor(level: Level, r: number, c: number): [number, number
   let cr = 0, cg = 0, cb = 0;
   for (let k = 0; k < L; k++) {
     const wt = weights[base + k]!;
-    const [a, b, d] = fallback(layerIds[k]!);
+    const [a, b, d] = layerColor(layerIds[k]!);
     cr += a * wt; cg += b * wt; cb += d * wt;
   }
   return [cr, cg, cb];
 }
-export const layerColor = (id: number) => fallback(id);
 
 export function buildTerrain(level: Level): THREE.Mesh {
   const { width: w, height: h, heights } = level.heightmap;
   const sizeY = level.worldSize[1];
-  const { width: pw, height: ph, layerIds, weights } = level.paint;
-  const L = layerIds.length;
 
   const pos = new Float32Array(w * h * 3);
   const uv = new Float32Array(w * h * 2);

@@ -74,6 +74,7 @@ export function isConcrete(prefab: string): boolean { return prefab.includes("co
 
 function placeholder(): PrefabModel {
   const g = new THREE.BoxGeometry(2, 2, 2);
+  g.computeBoundingBox(); // selecting and framing read it
   return {
     geometry: g,
     material: new THREE.MeshStandardMaterial({ color: 0xff9f43, roughness: 0.8, transparent: true, opacity: 0.85 }),

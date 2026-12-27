@@ -22,7 +22,7 @@ export function tolFor(pts: V[]): number {
 }
 
 /** Indices of the points that are corners of the convex hull (fast pre-pass for big point sets). */
-export function extremePoints(pts: V[]): number[] {
+function extremePoints(pts: V[]): number[] {
   if (pts.length <= 24) return pts.map((_, i) => i);
   try {
     const h = new ConvexHull().setFromPoints(pts);
@@ -68,7 +68,6 @@ export function convexHull(pts: V[], tol = tolFor(pts)): HFace[] {
         else if (min >= -tol) { nn = n.clone().negate(); d = -d; }
         else continue;
         if (faces.some((f) => f.n.dot(nn) > 1 - 1e-7 && Math.abs(f.d - d) < tol * 4)) continue;
-        // Recompute a better plane from all points on it later; collect points now.
         const on: number[] = [];
         for (const c of cand) if (Math.abs(nn.dot(pts[c]!) - d) <= tol * 4) on.push(c);
         faces.push({ n: nn, d, idx: on });
@@ -119,7 +118,7 @@ export function planeBasis(n: V): { t1: V; t2: V } {
 }
 
 /** Unique edges (index pairs) of a hull. */
-export function hullEdges(faces: HFace[]): [number, number][] {
+function hullEdges(faces: HFace[]): [number, number][] {
   const seen = new Set<string>();
   const out: [number, number][] = [];
   for (const f of faces) {
@@ -195,9 +194,3 @@ export function pointInFace(pts: V[], f: HFace, p: V, tol: number): boolean {
   }
   return true;
 }
-
-/**
- * Remove tiny facets from a convex shape: any face that could be dropped while the shape grows by
- * at most `tol` is dropped (the shape becomes the intersection of the remaining face planes).
- * Undoes the 2 cm pull-backs and similar slivers when blocks are turned back into an editable shape.
- */

@@ -36,7 +36,7 @@ export function inBox(b: BoxOut, p: V, slack = 0): boolean {
  * The same box, described with the axis order and directions closest to a reference rotation
  * (a box can be written 24 ways). Keeps rotations tidy and close to the block it came from.
  */
-export function alignBox(b: BoxOut, ref: THREE.Quaternion): BoxOut {
+function alignBox(b: BoxOut, ref: THREE.Quaternion): BoxOut {
   const m = new THREE.Matrix4().makeRotationFromQuaternion(b.q);
   const ax = [0, 1, 2].map((k) => new THREE.Vector3().setFromMatrixColumn(m, k));
   const rm = new THREE.Matrix4().makeRotationFromQuaternion(ref);
@@ -110,7 +110,6 @@ export function buildEditMesh(srcs: SourceObj[], styleOf: (o: LevelObject) => Ce
   for (const g of groups.values()) {
     const corners = g.flatMap((s) => boxCorners8(s.box));
     if (g.length > 1 && isConvexUnion(g.map((s) => s.box), corners)) {
-      // drop slivers (like the 2 cm pull-backs on shapes the editor built) so you get the clean shape back
       // undo the 2 cm pull-backs so the shape comes back clean
       const ext = unRecess(g.map((s) => s.box), 0.03);
       const cell = mesh.addCell(ext.flatMap(boxCorners8), g.map((s) => s.index), styleOf(g[0]!.obj));
@@ -131,7 +130,7 @@ export function buildEditMesh(srcs: SourceObj[], styleOf: (o: LevelObject) => Ce
  * covers. Push such faces back out (any face that sits just behind a parallel face of another
  * piece, by at most `tol`), so the outline is exact again.
  */
-export function unRecess(boxes: BoxOut[], tol: number): BoxOut[] {
+function unRecess(boxes: BoxOut[], tol: number): BoxOut[] {
   const axes = (b: BoxOut) => [0, 1, 2].map((k) => new THREE.Vector3().setComponent(k, 1).applyQuaternion(b.q));
   const faces = boxes.map((b) => {
     const ax = axes(b);

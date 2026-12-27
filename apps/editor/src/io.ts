@@ -8,11 +8,11 @@ export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in
 export interface OpenedFile { name: string; path: string | null; bytes: Uint8Array; meta: Record<string, unknown> | null }
 
 /** Reads a capture .zip and returns levelData.bin and meta.json. */
-export async function readCaptureZip(buf: Uint8Array): Promise<{ level: Uint8Array; meta: Record<string, unknown> | null }> {
+async function readCaptureZip(buf: Uint8Array): Promise<{ level: Uint8Array; meta: Record<string, unknown> | null }> {
   const files = await readZip(buf);
   const levels = [...files.keys()].filter((k) => k.endsWith("levelData.bin"));
-  if (levels.length === 0) throw new Error("No levelData.bin inside this zip.");
-  if (levels.length > 1) throw new Error(`This zip holds ${levels.length} levels. Unzip it and open one capture's zip or levelData.bin.`);
+  if (levels.length === 0) throw new Error("No level (levelData.bin) in this zip.");
+  if (levels.length > 1) throw new Error(`This zip has ${levels.length} levels. Unzip it and open one of them.`);
   const metaBytes = files.get(levels[0]!.replace(/levelData\.bin$/, "meta.json"));
   let meta: Record<string, unknown> | null = null;
   if (metaBytes) try { meta = JSON.parse(new TextDecoder().decode(metaBytes)); } catch {}
@@ -70,12 +70,12 @@ export async function saveBytes(bytes: Uint8Array, suggested: string, path: stri
 
 /** Hands the level to the desktop app's local test-slot server. */
 export async function sendToTestSlot(bytes: Uint8Array, title: string): Promise<{ ok: boolean; message: string }> {
-  if (!isTauri) return { ok: false, message: "Test in game works in the desktop app (the .exe), not in a browser tab." };
+  if (!isTauri) return { ok: false, message: "Test in game only works in the desktop app." };
   const { invoke } = await import("@tauri-apps/api/core");
   try {
     await invoke("set_test_level", bytes, { headers: { "x-level-title": encodeURIComponent(title) } });
-    return { ok: true, message: "Sent. Now open or reload your test-slot level in Shredsauce." };
+    return { ok: true, message: "Sent. Open your test-slot level in Shredsauce." };
   } catch (e) {
-    return { ok: false, message: `Couldn't hand the level over: ${String(e)}` };
+    return { ok: false, message: `Couldn't send the level: ${String(e)}` };
   }
 }

@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { settings } from "./settings";
 
+const moveKeys = () => new Set(Object.values(settings.camKeys));
+
 /**
  * Viewport navigation, following the chosen keymap:
  *  Blender: middle drag orbit · Shift+middle pan · Ctrl+middle zoom · Alt+left orbit (no middle button)
@@ -9,7 +11,6 @@ import { settings } from "./settings";
  *           to it), Q/E down/up, right-drag turns the view, middle drag pans, Alt+left orbits
  *  All:     wheel zooms toward the cursor · right-drag + WASD/QE flies · numpad views
  */
-const moveKeys = () => new Set(Object.values(settings.camKeys));
 export class CameraRig {
   target = new THREE.Vector3(0, 380, -900);
   private spherical = new THREE.Spherical(160, 1.05, Math.PI);
@@ -61,11 +62,11 @@ export class CameraRig {
   }
 
   private onDown = (e: PointerEvent) => {
-    const unity = settings.keymap === "unity" || settings.keymap === "shredsauce";
+    const middlePans = settings.keymap === "unity" || settings.keymap === "shredsauce";
     if (e.button === 0 && e.altKey) {
       this.dragging = "orbit";
     } else if (e.button === 1) {
-      this.dragging = unity ? "pan" : e.shiftKey ? "pan" : e.ctrlKey || e.metaKey ? "zoom" : "orbit";
+      this.dragging = middlePans ? "pan" : e.shiftKey ? "pan" : e.ctrlKey || e.metaKey ? "zoom" : "orbit";
     } else if (e.button === 2 && e.altKey) {
       this.dragging = "zoom";
     } else if (e.button === 2) {
@@ -159,16 +160,13 @@ export class CameraRig {
   view(which: "front" | "back" | "right" | "left" | "top" | "bottom"): void {
     const map = { front: [Math.PI / 2, Math.PI], back: [Math.PI / 2, 0], right: [Math.PI / 2, -Math.PI / 2], left: [Math.PI / 2, Math.PI / 2], top: [0.001, Math.PI], bottom: [Math.PI - 0.001, Math.PI] } as const;
     const [phi, theta] = map[which];
-    this.spherical.phi = phi; this.spherical.theta = theta;
-    this.apply();
+    this.orbitTo(phi, theta);
   }
 
   /** Look at the target from the side `dir` points to (three.js space). */
   viewFromDir(dir: THREE.Vector3): void {
     const s = new THREE.Spherical().setFromVector3(dir.clone().normalize());
-    this.spherical.phi = THREE.MathUtils.clamp(s.phi, 0.001, Math.PI - 0.001);
-    this.spherical.theta = s.theta;
-    this.apply();
+    this.orbitTo(THREE.MathUtils.clamp(s.phi, 0.001, Math.PI - 0.001), s.theta);
   }
 
   orbitTo(phi: number, theta: number): void {

@@ -45,7 +45,7 @@ function samples(b: BoxOut): V[] {
   return out;
 }
 
-export function boxCorners(b: BoxOut): V[] {
+function boxCorners(b: BoxOut): V[] {
   return samples(b).filter((_, n) => { const i = Math.floor(n / 9), j = Math.floor(n / 3) % 3, k = n % 3; return i !== 1 && j !== 1 && k !== 1; });
 }
 
@@ -53,8 +53,16 @@ function basisQuat(x: V, y: V, z: V): THREE.Quaternion {
   return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
 }
 
+/** Box under rectangle r of a face plane (origin on it, t1/t2 spanning it, normal n), its middle `depth` / 2 below the face. */
+function boxUnder(r: Rect2, origin: V, t1: V, t2: V, n: V, depth: number, thickness = depth): BoxOut {
+  const x = t1.clone().multiplyScalar(r.ux).addScaledVector(t2, r.uy);
+  const y = t1.clone().multiplyScalar(-r.uy).addScaledVector(t2, r.ux);
+  const center = origin.clone().addScaledVector(t1, r.cx).addScaledVector(t2, r.cy).addScaledVector(n, -depth / 2);
+  return { center, q: basisQuat(x, y, n.clone()), size: new THREE.Vector3(r.w, r.h, thickness) };
+}
+
 /** Find an axis along which the shape is a prism: two opposite faces, every other face parallel to the axis. */
-export function findPrism(faces: HFace[]): { end: HFace; other: HFace } | null {
+function findPrism(faces: HFace[]): { end: HFace; other: HFace } | null {
   let best: { end: HFace; other: HFace; area: number } | null = null;
   for (const f of faces) {
     const g = faces.find((h) => h !== f && h.n.dot(f.n) < -1 + 1e-6);
@@ -84,13 +92,8 @@ export function decomposeCell(ptsIn: V[], opts: DecomposeOpts): BoxOut[] {
     const origin = n.clone().multiplyScalar(prism.end.d); // point on the end plane
     const poly = prism.end.idx.map((i) => [pts[i]!.dot(t1), pts[i]!.dot(t2)] as [number, number]);
     const recess = Math.min(opts.recess ?? 0.02, eps, L / 4);
-    const toBox = (r: Rect2): BoxOut => {
-      const x = t1.clone().multiplyScalar(r.ux).addScaledVector(t2, r.uy);
-      const y = t1.clone().multiplyScalar(-r.uy).addScaledVector(t2, r.ux);
-      const center = origin.clone().addScaledVector(t1, r.cx).addScaledVector(t2, r.cy).addScaledVector(n, -L / 2);
-      // Bands overlap the strips on the two end faces: pull their ends back so only one face shows.
-      return { center, q: basisQuat(x, y, n.clone()), size: new THREE.Vector3(r.w, r.h, r.band ? L - 2 * recess : L) };
-    };
+    // Bands overlap the strips on the two end faces: pull their ends back so only one face shows.
+    const toBox = (r: Rect2) => boxUnder(r, origin, t1, t2, n, L, r.band ? L - 2 * recess : L);
     // Prefer strips along an edge that rests on something hidden (the ground), else the longest.
     let dir: [number, number] | undefined;
     if (opts.hidden) {
@@ -120,12 +123,7 @@ export function decomposeCell(ptsIn: V[], opts: DecomposeOpts): BoxOut[] {
     const { t1, t2 } = planeBasis(f.n);
     const origin = f.n.clone().multiplyScalar(f.d);
     const poly = f.idx.map((i) => [pts[i]!.dot(t1), pts[i]!.dot(t2)] as [number, number]);
-    const slab = (r: Rect2, t: number): BoxOut => {
-      const x = t1.clone().multiplyScalar(r.ux).addScaledVector(t2, r.uy);
-      const y = t1.clone().multiplyScalar(-r.uy).addScaledVector(t2, r.ux);
-      const center = origin.clone().addScaledVector(t1, r.cx).addScaledVector(t2, r.cy).addScaledVector(f.n, -t / 2);
-      return { center, q: basisQuat(x, y, f.n.clone()), size: new THREE.Vector3(r.w, r.h, t) };
-    };
+    const slab = (r: Rect2, t: number) => boxUnder(r, origin, t1, t2, f.n, t);
     const thickest = (r: Rect2): number => {
       if (boxOk(slab(r, maxT))) return maxT;
       if (!boxOk(slab(r, minT))) return 0;
@@ -151,7 +149,7 @@ export function decomposeCell(ptsIn: V[], opts: DecomposeOpts): BoxOut[] {
 }
 
 /** A big box that fits inside the convex shape (fills it so it's solid to ride). */
-export function coreBox(pts: V[], faces: HFace[], tol: number): BoxOut | null {
+function coreBox(pts: V[], faces: HFace[], tol: number): BoxOut | null {
   const c = centroidOf(pts);
   // Orientation: the biggest face's frame.
   let big = faces[0]!, bigA = -1;

@@ -43,11 +43,6 @@ function regionAround(x: number, z: number, radius: number, w: number, h: number
   return reg.r0 > reg.r1 || reg.c0 > reg.c1 ? null : reg;
 }
 
-/** Height (world units) at a heightmap vertex. */
-export function heightAtVertex(level: Level, r: number, c: number): number {
-  return level.heightmap.heights[r * level.heightmap.width + c]! * level.worldSize[1];
-}
-
 /**
  * One step of a height brush at (x, z), dt seconds long. `flattenTo` is the height (world units)
  * flatten pulls toward. Returns the vertices that changed.
