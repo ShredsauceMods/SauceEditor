@@ -107,15 +107,27 @@ def parse(d: bytes) -> dict:
         if has_color > 1:
             raise ValueError(f"object at byte {start}: unexpected hasColor={has_color}")
         color = list(r.take("3f")) if has_color else None
-        concrete_type = r.take("i"); unk_byte = r.take("B")
+        concrete_type = r.take("i")
+        data = r.string() if r.take("B") else None  # a custom feature's ID
         objects.append({"offset": start, "id": rid, "prefab": path, "pos": list(pos), "rot": list(rot),
-                        "scale": list(scale), "flag": flag, "color": color, "concrete_type": concrete_type, "unk_byte": unk_byte})
+                        "scale": list(scale), "flag": flag, "color": color, "concrete_type": concrete_type, "data": data})
     out["trailing"] = d[r.p:].hex(" ")
     out["objects"] = objects
     out["sections"].append(("objects", ostart, len(d)))
     out["objects_found"] = len(objects)
     out["complete"] = len(d) - r.p == 4
     return out
+
+
+def net_string(text: str) -> bytes:
+    """A .NET string: 7-bit-encoded length, then UTF-8."""
+    raw = text.encode("utf-8")
+    n = len(raw); prefix = bytearray()
+    while True:
+        b = n & 0x7F; n >>= 7
+        prefix.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(prefix) + raw
 
 
 def write(info: dict, d: bytes) -> bytes:
@@ -125,19 +137,14 @@ def write(info: dict, d: bytes) -> bytes:
     out = bytearray(d[:ostart])
     out += struct.pack("<i", len(info["objects"]))
     for o in info["objects"]:
-        name = o["prefab"].encode("utf-8")
-        n = len(name); prefix = bytearray()
-        while True:
-            b = n & 0x7F; n >>= 7
-            prefix.append(b | (0x80 if n else 0))
-            if not n:
-                break
-        out += struct.pack("<i", o["id"]) + prefix + name
+        out += struct.pack("<i", o["id"]) + net_string(o["prefab"])
         out += struct.pack("<10f", *o["pos"], *o["rot"], *o["scale"])
         out += struct.pack("<BB", o["flag"], 1 if o["color"] is not None else 0)
         if o["color"] is not None:
             out += struct.pack("<3f", *o["color"])
-        out += struct.pack("<iB", o["concrete_type"], o["unk_byte"])
+        out += struct.pack("<iB", o["concrete_type"], 0 if o["data"] is None else 1)
+        if o["data"] is not None:
+            out += net_string(o["data"])
     out += bytes.fromhex(info["trailing"])
     return bytes(out)
 
@@ -217,7 +224,7 @@ def cmd_diff(a):
         if i not in ob:
             continue
         x, y = oa[i], ob[i]
-        diffs = [k for k in ["prefab", "pos", "rot", "scale", "flag", "color", "concrete_type", "unk_byte"] if x[k] != y[k]]
+        diffs = [k for k in ["prefab", "pos", "rot", "scale", "flag", "color", "concrete_type", "data"] if x[k] != y[k]]
         if diffs and shown < a.limit:
             shown += 1
             print(f"  ~ changed {i} {x['prefab']}")

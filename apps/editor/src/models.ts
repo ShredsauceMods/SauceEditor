@@ -64,6 +64,8 @@ export async function loadManifest(): Promise<Manifest> {
 export function getManifest(): Manifest | null { return manifest; }
 
 export function displayName(prefab: string): string {
+  const letter = /\/letters\/(alp|num)(.)$/.exec(prefab);
+  if (letter) return `${letter[1] === "alp" ? "Letter" : "Number"} ${letter[2]!.toUpperCase()}`;
   return manifest?.prefabs[prefab]?.name ?? prefab.split("/").pop() ?? prefab;
 }
 export function iconUrl(prefab: string): string | null {
@@ -72,8 +74,10 @@ export function iconUrl(prefab: string): string | null {
 }
 export function isConcrete(prefab: string): boolean { return prefab.includes("concrete"); }
 
-function placeholder(): PrefabModel {
-  const g = new THREE.BoxGeometry(2, 2, 2);
+/** A box for an object with no model. Letters are saved about 100 times bigger than other objects, because their models are tiny. */
+function placeholder(prefab: string): PrefabModel {
+  const size = prefab.includes("/letters/") ? 0.02 : 2;
+  const g = new THREE.BoxGeometry(size, size, size);
   g.computeBoundingBox(); // selecting and framing read it
   return {
     geometry: g,
@@ -107,11 +111,11 @@ async function loadObj(path: string): Promise<THREE.BufferGeometry[]> {
 async function build(prefab: string): Promise<PrefabModel> {
   await loadManifest();
   const info = manifest!.prefabs[prefab];
-  if (!info || info.meshes.length === 0) return placeholder();
+  if (!info || info.meshes.length === 0) return placeholder(prefab);
   try {
     const parts = (await Promise.all(info.meshes.map((m) => loadObj(m)))).flat();
     const geometry = parts.length === 1 ? parts[0]! : mergeGeometries(parts.map((p) => p.index ? p.toNonIndexed() : p), false);
-    if (!geometry) return placeholder();
+    if (!geometry) return placeholder(prefab);
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
     const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0.05, side: THREE.DoubleSide });
@@ -128,7 +132,7 @@ async function build(prefab: string): Promise<PrefabModel> {
     return { geometry, material, placeholder: false };
   } catch (e) {
     console.warn("Model failed to load for", prefab, e);
-    return placeholder();
+    return placeholder(prefab);
   }
 }
 

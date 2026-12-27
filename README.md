@@ -19,11 +19,11 @@ Download from **Releases > Latest build**.
 3. Click **Load unpacked** and pick the unzipped folder.
 4. Reload Shredsauce if it was already open.
 
-## Get a level in
+## Open a level
 
-1. Open one of your levels in the Shredsauce editor and save it. The helper captures it within a few seconds.
+1. Save your level in the Shredsauce editor. The helper captures it within a few seconds.
 2. Click the helper's icon, then **Download** on that capture.
-3. Click **Open** in Sauce Editor and pick the zip, or drag it onto the window.
+3. Click **Choose a file** in Sauce Editor and pick the zip, or drag it onto the window.
 
 ## Test in game
 
@@ -37,9 +37,9 @@ Only you see the test version, and nothing is uploaded. To keep it, open the tes
 
 ## Controls
 
-Pick a layout at the top right. On a Mac, use `Cmd` instead of `Ctrl`. You can change any shortcut in **Settings**.
+Pick a layout next to **Keys** in the right panel. On a Mac, use `Cmd` instead of `Ctrl`. You can change any shortcut in **Settings**.
 
-| Action | Shredsauce layout | Blender keys | Unity keys |
+| Action | Shredsauce | Blender | Unity |
 |---|---|---|---|
 | Move camera | `W` `A` `S` `D`, `Q` down, `E` up | Hold right mouse + the same keys | Hold right mouse + the same keys |
 | Turn camera | Right-drag | Middle-drag to orbit | `Alt` + left-drag to orbit |
@@ -73,7 +73,7 @@ While moving, rotating or scaling with a key, press `X`, `Y` or `Z` to lock an a
 - **Fans of slabs:** duplicate a slab, rotate the copy, then press **Repeat**. **Set pivot** picks a corner or edge to turn around.
 - **My parts:** select objects and use **More > Save as part** to place them again in any level. Export and import parts as a file.
 - **Snap:** to a grid, to corners, or to the surface under the cursor. Hold `Ctrl` to turn it on or off while you move something.
-- **Axes:** move along the object's own axes or the world's.
+- **Axes:** move along the object's own axes or the world's, with the last button on the left toolbar.
 - **Stretch one side:** with **Scale** on and one block selected, drag a blue knob.
 - **Align and spread:** select several objects and use the panel on the right.
 - **Copy and paste:** `Ctrl+C` and `Ctrl+V`, also between levels.
@@ -140,6 +140,10 @@ npm test                                        # format library tests
 npm run dev --workspace @sauce/editor           # editor at http://localhost:5173 (no Test in game)
 npm run tauri --workspace @sauce/editor -- dev  # desktop app with hot reload
 ```
+
+### Hidden features
+
+`apps/editor/src/features.ts` switches features on and off. `openFromLink` (open a level by pasting its shredsauce.com link) is off for now.
 
 ### Format library
 
