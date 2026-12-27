@@ -1278,13 +1278,9 @@ function renderProps(): void {
   const types = new Set(objs.map((o) => o.prefab));
   name.textContent = idx.length === 1 ? displayName(first.prefab) : `${count(idx.length, "object")}${types.size === 1 ? ` · ${displayName(first.prefab)}` : ""}`;
   body.append(name);
-  if (idx.length === 1) {
-    const id = document.createElement("div"); id.className = "muted"; id.textContent = `${first.prefab} · id ${first.id}`;
-    body.append(id);
-    if (view.isPlaceholder(first.prefab)) {
-      const w = document.createElement("div"); w.className = "warn"; w.textContent = "No model for this yet. Shown as a box.";
-      body.append(w);
-    }
+  if (idx.length === 1 && view.isPlaceholder(first.prefab)) {
+    const w = document.createElement("div"); w.className = "warn"; w.textContent = "No model for this yet. Shown as a box.";
+    body.append(w);
   }
 
   const axes = ["ax-x", "ax-y", "ax-z"];
