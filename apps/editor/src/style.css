@@ -146,6 +146,7 @@ body.editing #pivotSel { display: none; }
 @container (max-width: 520px) { .abtn { padding: 0 7px; font-size: 12px; } }
 #modeHint { position: absolute; left: 50%; bottom: 62px; transform: translateX(-50%); display: none; max-width: calc(100% - 20px); padding: 5px 10px; border-radius: var(--r); background: rgba(22,23,26,.9); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; pointer-events: none; }
 #welcome { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; background: var(--bg); z-index: 4; }
+.card ol { margin: 0; padding-left: 20px; } .card li { margin: 6px 0; } .card > p:not(.or, .muted, .warn) { color: var(--muted); }
 .card { width: min(400px, 100%); display: flex; flex-direction: column; gap: 12px; }
 .card .muted { text-align: center; font-size: 12px; }
 .card input, .card button { --h: 36px; }
@@ -218,6 +219,7 @@ body.editing #pivotSel { display: none; }
 .scrim { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 24px; background: rgba(0,0,0,.55); }
 .dialog { background: var(--panel); border: 1px solid #3a3e46; border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.55); }
 .dialog.small { width: min(440px, 100%); padding: 18px 20px 20px; }
+.dialog .btnrow { justify-content: flex-end; margin: 4px 0 0; } .dialog .btnrow button { flex: none; padding: 0 14px; }
 .settings { width: min(720px, 100%); height: min(560px, 100%); display: grid; grid-template-columns: 172px minmax(0, 1fr); overflow: hidden; }
 .settings nav { display: flex; flex-direction: column; gap: 2px; padding: 16px 10px 10px; background: var(--bg); border-right: 1px solid var(--line); }
 .settings nav h2 { padding: 0 8px 12px; }

@@ -29,7 +29,7 @@ Download from **Releases > Latest build**.
 Set up once: click the helper's icon, pick one of your levels under **Test slot** (a throwaway one is best) and tick **Use test slot**.
 
 1. Press **Test in game** in Sauce Editor. The menu next to it picks where you start: the level's start, the middle of your view, or just before the selected feature.
-2. The game tab comes to the front. Open your test-slot level again from the level list. You don't need to reload the page.
+2. The game tab comes to the front. Open your test-slot level again from the level list. You don't need to reload the page. In a browser, the level opens by itself if the game isn't open yet.
 3. Press `Alt+Shift+E` in the game to go back to the editor. You can change this key at `chrome://extensions/shortcuts`.
 
 Only you see the test version, and nothing is uploaded. To keep it, open the test-slot level in the game's own editor while the test slot is on, and save it there.
@@ -104,7 +104,7 @@ Press `Tab` again when you're done, or **Cancel** to throw the changes away. The
 - It only captures your own levels. Other people's levels are dropped.
 - It only swaps the level you picked as your test slot, and only if the server says you own it.
 - Captures stay in your browser until you download them.
-- Test levels are shared only on your own computer (127.0.0.1). Websites can't read them from there.
+- Test levels stay on your own computer. Only Sauce Editor's own page can send one to the helper.
 
 The game sends level data to every player's browser, so someone with their own tools can still copy a level. The helper doesn't do that.
 
@@ -136,9 +136,16 @@ You need Node.js 20.19+ or 22.12+, and Rust for the desktop app. Linux also need
 ```bash
 npm install
 npm test                                        # format library tests
-npm run dev --workspace @sauce/editor           # editor at http://localhost:5173 (no Test in game)
+npm run dev --workspace @sauce/editor           # editor at http://localhost:5173
 npm run tauri --workspace @sauce/editor -- dev  # desktop app with hot reload
 ```
+
+### Web version
+
+The editor also runs as a website, with Test in game working through the helper extension.
+
+1. Add the site's address to the `editor-bridge.js` entry in `capture-extension/manifest.json`, e.g. `"https://example.com/editor/*"`. Until then the helper only answers `localhost:5173`.
+2. Run `npm run build --workspace @sauce/editor` and upload `apps/editor/dist` to any static host. The helper is included as `SauceEditor-extension.zip`.
 
 ### Format library
 

@@ -46,6 +46,7 @@ import { generate, profile, GEN_DEFAULTS, type GenKind, type GenParams } from ".
 import { icon, type IconName } from "./icons";
 import { renderActionBar, openMenu, openMenuFor, openPopover, closeMenu, closePopover, type Action, type Items } from "./ui";
 import { fetchLevel, levelId, levelPage } from "./levelLink";
+import { openHelperSetup } from "./helper";
 import { TERRAIN_HALF } from "./coords";
 
 // ---------- DOM ----------
@@ -298,8 +299,29 @@ async function doTest(from: TestFrom = settings.testFrom): Promise<void> {
   }
   const r = await sendToTestSlot(writeLevel(send), title());
   const where = from === "here" ? " Starts from your view." : from === "feature" ? ` Starts ${settings.runUp} before the selected feature.` : "";
-  toast(r.ok ? `Sent.${where} Reopen your test level in the game.` : r.message, 7000);
-  status(r.ok ? `Sent to the test slot.${where}` : r.message);
+  if (!r.ok && r.help) { testHelp(r.help); return; }
+  const said = r.ok ? r.message + where : r.message;
+  toast(said, 7000);
+  status(said);
+}
+/** What to do when Test in game can't work yet (in a browser). */
+function testHelp(missing: "install" | "slot"): void {
+  const box = document.createElement("div"); box.className = "dialog small card";
+  if (missing === "install") {
+    box.innerHTML = `<h2>Set up Test in game</h2>
+      <p>Testing uses a small extension for Chrome, Edge or Brave.</p>
+      <ol><li><a href="./SauceEditor-extension.zip" download>Download the extension</a> and unzip it.</li>
+      <li>Open <b>chrome://extensions</b> and turn on <b>Developer mode</b>.</li>
+      <li>Click <b>Load unpacked</b> and pick the unzipped folder.</li>
+      <li>${dirty ? "Save your level, then reload" : "Reload"} this page.</li></ol>`;
+  } else {
+    box.innerHTML = `<h2>Choose a test level</h2><p>Pick one of your levels to test in. A throwaway one is best. Only you see the test version.</p>`;
+  }
+  const row = document.createElement("div"); row.className = "btnrow";
+  const close = showDialog(box);
+  if (missing === "slot") { const go = button("Choose a level", () => { void openHelperSetup(); close(); }); go.className = "accent"; row.append(go); }
+  row.append(button("Close", close));
+  box.append(row);
 }
 function testMenu(button: HTMLElement): void {
   const from = (f: TestFrom, label: string, keys = ""): Action => ({ label, keys, on: settings.testFrom === f, run: () => { settings.testFrom = f; saveSettings(); syncTestButton(); doTest(f); } });
@@ -1396,7 +1418,7 @@ function renderLevelPanel(): void {
   const br = document.createElement("div"); br.className = "btnrow";
   br.append(button("Save", () => doSave(false)), button("Save as", () => doSave(true)));
   body.append(br);
-  add(isTauri ? "To test: choose a test level in the helper extension once, click Test in game, then reopen that level in the game." : "Testing in game needs the desktop app.", "tip");
+  add("To test: choose a test level in the helper extension once, click Test in game, then reopen that level in the game.", "tip");
 }
 const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 

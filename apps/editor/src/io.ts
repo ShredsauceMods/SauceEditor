@@ -1,3 +1,4 @@
+import { sendToHelper, type TestResult } from "./helper";
 import { readZip } from "./zip";
 
 // Opening and saving files. Inside the desktop app this uses native dialogs (Tauri);
@@ -68,13 +69,13 @@ export async function saveBytes(bytes: Uint8Array, suggested: string, path: stri
   return null;
 }
 
-/** Hands the level to the desktop app's local test-slot server. */
-export async function sendToTestSlot(bytes: Uint8Array, title: string): Promise<{ ok: boolean; message: string }> {
-  if (!isTauri) return { ok: false, message: "Test in game only works in the desktop app." };
+/** Hands the level to the helper extension: through the desktop app's local server, or straight from this page. */
+export async function sendToTestSlot(bytes: Uint8Array, title: string): Promise<TestResult> {
+  if (!isTauri) return sendToHelper(bytes, title);
   const { invoke } = await import("@tauri-apps/api/core");
   try {
     await invoke("set_test_level", bytes, { headers: { "x-level-title": encodeURIComponent(title) } });
-    return { ok: true, message: "Sent. Open your test-slot level in Shredsauce." };
+    return { ok: true, message: "Sent. Reopen your test level in the game." };
   } catch (e) {
     return { ok: false, message: `Couldn't send the level: ${String(e)}` };
   }
