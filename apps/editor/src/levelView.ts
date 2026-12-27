@@ -4,6 +4,7 @@ import { getModel, type PrefabModel } from "./models";
 import { toThreePos, toThreeQuat } from "./coords";
 import { BOX_EDGES } from "./snapping";
 import type { Shade } from "./settings";
+import { Solids } from "./solids";
 
 interface Batch { model: PrefabModel; mesh: THREE.InstancedMesh; objects: number[] }
 
@@ -34,11 +35,16 @@ export class LevelView {
   readonly locked = new Set<number>();
   /** Object ids temporarily not drawn (being reshaped in edit mode). */
   readonly suppressed = new Set<number>();
-  private readonly gone = { has: (id: number) => this.hidden.has(id) || this.suppressed.has(id) };
+  /** Shapes made of many boxes, drawn as one piece. */
+  readonly solids = new Solids();
+  private readonly out = (id: number) => this.hidden.has(id) || this.suppressed.has(id);
+  private readonly gone = { has: (id: number) => this.out(id) || this.solids.covers(id) };
+  private tinted = new Map<string, THREE.Material>();
   private shade: Shade = "game";
 
   constructor() {
     this.group.name = "objects";
+    this.group.add(this.solids.group);
     this.selectionLines.name = "selection";
   }
 
@@ -57,6 +63,7 @@ export class LevelView {
 
     for (const b of this.batches.values()) { this.group.remove(b.mesh); b.mesh.dispose(); }
     this.batches.clear();
+    this.solids.reindex(level);
     this.where = new Array(level.objects.length);
 
     for (const [prefab, list] of byPrefab) {
@@ -78,6 +85,7 @@ export class LevelView {
       this.batches.set(prefab, batch);
       this.group.add(mesh);
     }
+    this.placeSolids(level);
   }
 
   /** Fast path after moving/rotating/scaling/recoloring existing objects. */
@@ -94,13 +102,29 @@ export class LevelView {
       if (b.mesh.instanceColor) b.mesh.instanceColor.needsUpdate = true;
       b.mesh.computeBoundingSphere();
     }
+    this.placeSolids(level);
   }
+  private placeSolids(level: Level): void { this.solids.place(level, this.out, this.solidMaterial); }
+  /** The material for a shape drawn as one piece: like its boxes, in their color. */
+  readonly solidMaterial = (o: LevelObject): THREE.Material => {
+    if (this.shade !== "game") return SOLID;
+    const key = `${o.prefab}|${o.color}`;
+    let m = this.tinted.get(key);
+    if (!m) {
+      const own = (this.batches.get(o.prefab)?.model.material as THREE.MeshStandardMaterial | undefined)?.clone() ?? new THREE.MeshStandardMaterial();
+      if (o.color) own.color.multiply(_c.setRGB(o.color[0], o.color[1], o.color[2], THREE.SRGBColorSpace));
+      this.tinted.set(key, (m = own));
+    }
+    return m;
+  };
 
   /** Nearest object under the ray, skipping hidden (and by default locked) objects and any in `exclude`. */
   pick(ray: THREE.Raycaster, level?: Level, opts: { exclude?: Set<number>; includeLocked?: boolean } = {}):
     { index: number; point: THREE.Vector3; normal: THREE.Vector3 | null } | null {
     const hits = ray.intersectObjects([...this.batches.values()].map((b) => b.mesh), false);
+    const solid = this.solids.hits(ray).find((h) => !opts.exclude?.has(h.index) && (opts.includeLocked || !level || !this.isLocked(level, h.index)));
     for (const h of hits) {
+      if (solid && solid.distance < h.distance) break;
       const b = this.batches.get(h.object.name);
       if (!b || h.instanceId === undefined) continue;
       const index = b.objects[h.instanceId]!;
@@ -115,7 +139,7 @@ export class LevelView {
       }
       return { index, point: h.point, normal };
     }
-    return null;
+    return solid ?? null;
   }
 
   /** The model's own bounding box (before position/rotation/scale). */
@@ -126,8 +150,11 @@ export class LevelView {
   isHidden(level: Level, i: number): boolean { return this.hidden.has(level.objects[i]?.id ?? NaN); }
   isLocked(level: Level, i: number): boolean { return this.locked.has(level.objects[i]?.id ?? NaN); }
 
-  setShade(shade: Shade): void {
+  /** `solids`: show shapes made of many boxes as one piece. */
+  setShade(shade: Shade, solids: boolean, level: Level | null): void {
     this.shade = shade;
+    this.solids.on = solids;
+    if (level) this.update(level, level.objects.keys());
     for (const b of this.batches.values()) b.mesh.material = this.materialFor(b.model);
   }
   private materialFor(model: PrefabModel): THREE.Material { return this.shade === "solid" ? SOLID : this.shade === "wire" ? WIRE : model.material; }
@@ -145,6 +172,16 @@ export class LevelView {
     return out;
   }
 
+  /** The corners to measure and snap to: the shape's when the object is part of one, else its box's. */
+  points(level: Level, i: number): THREE.Vector3[] { return this.solids.points(level, i) ?? this.corners(level, i); }
+  /** Pairs of points that outline an object, or the whole shape it's part of. */
+  outline(level: Level, i: number): THREE.Vector3[] {
+    const e = this.solids.edges(level, i);
+    if (e) return e;
+    const c = this.corners(level, i);
+    return c.length === 8 ? BOX_EDGES.flatMap(([a, b]) => [c[a]!, c[b]!]) : [];
+  }
+
   center(level: Level, i: number): THREE.Vector3 {
     const c = this.corners(level, i);
     if (!c.length) return toThreePos(level.objects[i]!.position);
@@ -159,13 +196,13 @@ export class LevelView {
   showSelection(level: Level, selected: Set<number>, limit = 400): void {
     for (const c of this.selectionLines.children) (c as THREE.LineSegments).geometry.dispose();
     this.selectionLines.clear();
-    const pts: number[] = [];
+    const pts: number[] = [], done = new Set<number>();
     let n = 0;
     for (const i of selected) {
+      if (done.has(i)) continue;
       if (n++ >= limit) break;
-      const c = this.corners(level, i);
-      if (c.length !== 8) continue;
-      for (const [a, b] of BOX_EDGES) pts.push(c[a]!.x, c[a]!.y, c[a]!.z, c[b]!.x, c[b]!.y, c[b]!.z);
+      for (const m of this.solids.members(level, i) ?? []) done.add(m);
+      for (const p of this.outline(level, i)) pts.push(p.x, p.y, p.z);
     }
     if (!pts.length) return;
     const g = new THREE.BufferGeometry();

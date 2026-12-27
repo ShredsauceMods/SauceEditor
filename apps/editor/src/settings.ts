@@ -30,6 +30,8 @@ export interface Settings {
   zoomSpeed: number;
   invertY: boolean;
   hoverOutline: boolean;
+  /** Show and handle a shape made of many boxes as one piece (except in wireframe). */
+  solidShapes: boolean;
   /** Show the object buttons over the level (they always show in full screen). */
   objectBar: boolean;
   showMouseHint: boolean;
@@ -57,6 +59,7 @@ const DEFAULTS: Settings = {
   zoomSpeed: 1,
   invertY: false,
   hoverOutline: true,
+  solidShapes: true,
   objectBar: false,
   showMouseHint: true,
   selMode: "face",

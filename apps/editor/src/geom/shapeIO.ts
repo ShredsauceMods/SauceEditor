@@ -3,7 +3,10 @@ import type { LevelObject } from "@sauce/format";
 import { toThreePos, fromThreePos, toThreeQuat, fromThreeQuat } from "../coords";
 import { EditMesh, type CellStyle } from "./editMesh";
 import { convexHull, outside, type HFace } from "./hull";
-import { decomposeCell, type BoxOut } from "./decompose";
+import { decomposeCell, separate, type BoxOut } from "./decompose";
+import { findShape } from "./findShape";
+import { joinCells, type Joined } from "./mergeCells";
+import type { Recalled } from "./shapeMemory";
 
 /** Conversions between level objects (boxes) and edit-mode cells. */
 
@@ -92,13 +95,23 @@ export function boxesTouch(a: BoxOut, b: BoxOut, slack = 0.01): boolean {
 
 export interface SourceObj { index: number; obj: LevelObject; box: BoxOut }
 
+/** Equal for objects that look the same apart from their place and size. */
+export const objectStyleKey = (o: LevelObject) => JSON.stringify([o.prefab, o.color, o.concreteType]);
+
 /**
- * Edit-mode shape for the selected boxes. Touching boxes are grouped; a group that already forms one
- * convex shape (like a roof the editor built earlier) becomes a single cell, otherwise each box is
- * its own cell.
+ * Edit-mode shape for the selected boxes. Boxes made from a shape the editor remembers (`recalled`)
+ * get that shape's cells back. The rest is worked out from the boxes: touching boxes are grouped; a
+ * group that already forms one convex shape (like a roof built from strips) becomes a single cell,
+ * otherwise each box is its own cell.
  */
-export function buildEditMesh(srcs: SourceObj[], styleOf: (o: LevelObject) => CellStyle): EditMesh {
+export function buildEditMesh(all: SourceObj[], styleOf: (o: LevelObject) => CellStyle, recalled: Recalled[] = []): EditMesh {
   const mesh = new EditMesh();
+  const known = new Set<SourceObj>();
+  for (const r of recalled) {
+    for (const s of r.srcs) known.add(s);
+    for (const c of r.cells) mesh.cells[mesh.addCell(c, r.srcs.map((s) => s.index), styleOf(r.srcs[0]!.obj))]!.dirty = false;
+  }
+  const srcs = all.filter((s) => !known.has(s));
   // groups of touching boxes
   const parent = srcs.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i]!)));
@@ -109,7 +122,10 @@ export function buildEditMesh(srcs: SourceObj[], styleOf: (o: LevelObject) => Ce
   srcs.forEach((s, i) => { const r = find(i); groups.set(r, [...(groups.get(r) ?? []), s]); });
   for (const g of groups.values()) {
     const corners = g.flatMap((s) => boxCorners8(s.box));
-    if (g.length > 1 && isConvexUnion(g.map((s) => s.box), corners)) {
+    const alike = g.every((s) => objectStyleKey(s.obj) === objectStyleKey(g[0]!.obj)); // (one cell has one color)
+    const shape = g.length > 1 && alike ? findShape(g.map((s) => s.box), corners) : null;
+    if (shape) mesh.cells[mesh.addCell(shape, g.map((s) => s.index), styleOf(g[0]!.obj))]!.dirty = false;
+    else if (g.length > 1 && isConvexUnion(g.map((s) => s.box), corners)) {
       // undo the 2 cm pull-backs so the shape comes back clean
       const ext = unRecess(g.map((s) => s.box), 0.03);
       const cell = mesh.addCell(ext.flatMap(boxCorners8), g.map((s) => s.index), styleOf(g[0]!.obj));
@@ -189,8 +205,17 @@ export interface CommitCtx {
   localBox: (prefab: string) => THREE.Box3 | null;
 }
 
+export interface Commit {
+  /** Source objects (indices) the new boxes replace. */
+  remove: Set<number>;
+  /** New boxes. `part` is the entry of `parts` a box was made for. */
+  add: { box: BoxOut; style: CellStyle; part: number }[];
+  /** Corner points of the cells behind each part. */
+  parts: V[][][];
+}
+
 /** Which source objects to remove and which boxes to add for the edited cells. */
-export function commitMesh(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): { remove: Set<number>; add: { box: BoxOut; style: CellStyle }[] } {
+export function commitMesh(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): Commit {
   mesh.rebuild();
   const present = new Set(mesh.cells.flatMap((c) => c.src));
   const dirtySrc = new Set<number>(allSrc.filter((i) => !present.has(i)));
@@ -200,31 +225,55 @@ export function commitMesh(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): { 
     changed = false;
     for (const c of mesh.cells) if (!c.dirty && c.src.some((i) => dirtySrc.has(i))) { c.dirty = true; c.src.forEach((i) => dirtySrc.add(i)); changed = true; }
   }
-  const hulls = mesh.cells.map((c) => {
+  const hulls: Joined[] = mesh.cells.map((c, ci) => {
     const pts = c.v.map((i) => mesh.verts[i]!);
-    return { pts, faces: convexHull(pts) };
+    return { cells: [ci], pts, faces: convexHull(pts), style: c.style };
   });
   const groundBelow = (p: V) => { const g = ctx.groundAt?.(p.x, p.z); return g != null && p.y <= g - 0.01; };
-  const add: { box: BoxOut; style: CellStyle }[] = [];
-  mesh.cells.forEach((c, ci) => {
-    if (!c.dirty) return;
-    const { pts } = hulls[ci]!;
-    const others = hulls.filter((_, j) => j !== ci);
-    const hiddenPlanes = mesh.hiddenFaces.filter((f) => f.cell === ci);
-    const boxes = decomposeCell(pts, {
+  const samePlane = (a: { n: V; d: number }, b: { n: V; d: number }) => a.n.dot(b.n) > 1 - 1e-5 && Math.abs(a.d - b.d) < 1e-3;
+  const boxesFor = (g: Joined): BoxOut[] => {
+    const others = hulls.filter((_, i) => !g.cells.includes(i));
+    const boxes = decomposeCell(g.pts, {
       eps: ctx.eps,
       allowed: (p) => groundBelow(p) || others.some((h) => outside(h.faces, p) <= 1e-4) || ctx.statics.some((b) => inBox(b, p, 1e-4)),
       hidden: (f: HFace, P: V[]) => {
-        if (hiddenPlanes.some((h) => h.n.dot(f.n) > 1 - 1e-5 && Math.abs(h.d - f.d) < 1e-3)) return true;
+        // a face joined from several cells is hidden only if each cell's piece of it is
+        const pieces = g.cells.filter((ci) => hulls[ci]!.faces.some((h) => samePlane(h, f)));
+        if (pieces.length && pieces.every((ci) => mesh.hiddenFaces.some((h) => h.cell === ci && samePlane(h, f)))) return true;
         const poly = f.idx.map((i) => P[i]!);
-        if (f.n.y < -0.7 && poly.every((p) => { const g = ctx.groundAt?.(p.x, p.z); return g != null && p.y <= g + 0.05; })) return true;
+        if (f.n.y < -0.7 && poly.every((p) => { const y = ctx.groundAt?.(p.x, p.z); return y != null && p.y <= y + 0.05; })) return true;
         const c0 = poly.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / poly.length);
         const probes = [c0, ...poly.map((p) => p.clone().lerp(c0, 0.02))].map((p) => p.clone().addScaledVector(f.n, 0.02));
         return ctx.statics.some((b) => probes.every((p) => inBox(b, p, 1e-3)));
       },
     });
-    const ref = (c.src.length && ctx.refRotation?.(c.src[0]!)) || new THREE.Quaternion();
-    for (const b of boxes) add.push({ box: alignBox(b, ref), style: c.style });
-  });
-  return { remove: dirtySrc, add };
+    const src = g.cells.flatMap((ci) => mesh.cells[ci]!.src);
+    const ref = (src.length && ctx.refRotation?.(src[0]!)) || new THREE.Quaternion();
+    return boxes.map((b) => alignBox(b, ref));
+  };
+  const add: Commit["add"] = [];
+  const parts: V[][][] = [];
+  const put = (g: Joined, boxes: BoxOut[]) => {
+    for (const box of boxes) add.push({ box, style: g.style, part: parts.length });
+    parts.push(g.cells.map((ci) => hulls[ci]!.pts.map((p) => p.clone())));
+  };
+  for (const g of joinCells(hulls.filter((_, ci) => mesh.cells[ci]!.dirty))) {
+    const joined = boxesFor(g);
+    // Joined cells can still need more boxes than apart (two simple blocks forming an odd shape).
+    // Stop as soon as apart can't win any more: this is the slow step.
+    const apart: BoxOut[][] = [];
+    let left = g.cells.length > 1 ? joined.length : 0;
+    for (const ci of g.cells) {
+      if (left <= 0) break;
+      const boxes = boxesFor(hulls[ci]!);
+      apart.push(boxes);
+      left -= boxes.length;
+    }
+    if (left > 0) g.cells.forEach((ci, k) => put(hulls[ci]!, apart[k]!));
+    else put(g, joined);
+  }
+  // pieces of neighbouring parts reach into each other, so compare them all
+  const spread = separate(add.map((a) => a.box), hulls.flatMap((h) => h.faces));
+  add.forEach((a, i) => { a.box = spread[i]!; });
+  return { remove: dirtySrc, add, parts };
 }

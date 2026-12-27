@@ -102,6 +102,13 @@ export class CameraRig {
     }
   };
 
+  /** Where the camera is, as plain numbers to save and put back. */
+  get pose(): number[] { return [...this.target.toArray(), this.spherical.radius, this.spherical.phi, this.spherical.theta]; }
+  set pose(p: number[]) {
+    if (p.length !== 6 || !p.every(Number.isFinite)) return;
+    this.target.fromArray(p); this.spherical.set(p[3]!, p[4]!, p[5]!);
+    this.apply();
+  }
   // Turn, slide and zoom the view by a mouse movement in pixels.
   orbitBy(dx: number, dy: number): void {
     const os = 0.005 * settings.orbitSens, oy = settings.invertY ? -1 : 1;

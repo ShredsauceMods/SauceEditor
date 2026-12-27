@@ -38,7 +38,8 @@ import { Outliner } from "./outliner";
 import { ViewWidget, dragView } from "./viewWidget";
 import { EditSession, type EditCtx } from "./editMode";
 import { EditMesh } from "./geom/editMesh";
-import { objectBox, boxToObject, buildEditMesh, commitMesh, boxesTouch, boxCorners8, type CommitCtx } from "./geom/shapeIO";
+import { objectBox, boxToObject, buildEditMesh, commitMesh, boxesTouch, boxCorners8, objectStyleKey, type Commit, type CommitCtx } from "./geom/shapeIO";
+import { ShapeMemory } from "./geom/shapeMemory";
 import { convexHull, clipPoints } from "./geom/hull";
 import type { BoxOut } from "./geom/decompose";
 import { generate, profile, GEN_DEFAULTS, type GenKind, type GenParams } from "./geom/generators";
@@ -47,6 +48,7 @@ import { renderActionBar, openMenu, openMenuFor, openPopover, closeMenu, closePo
 import { layout, saveLayout, setFull, type PropsTab } from "./layout";
 import { button, buttonRow, checkbox, dropdown, isDraggingNumber, line, note, numberField, section, stack, type NumberOptions } from "./fields";
 import { openFind, type Findable } from "./find";
+import { recall, remember, type Saved } from "./recover";
 import { FEATURES } from "./features";
 import { fetchLevel, levelId, levelPage } from "./levelLink";
 import { openHelperSetup } from "./helper";
@@ -151,7 +153,73 @@ let clipboard: LevelObject[] = [];
 const activeIndex = () => { let a = -1; for (const i of selected) a = i; return a; };
 const title = () => (file?.meta?.title as string | undefined) || file?.name?.replace(/\.(zip|bin)$/i, "") || "level";
 
-function markDirty(): void { dirty = true; refreshTop(); if (layout.tab === "level") scheduleProps(); }
+function markDirty(): void { dirty = true; keepCopySoon(); regroupSoon(); refreshTop(); if (layout.tab === "level") scheduleProps(); }
+
+// ---------- shapes made of many boxes, handled as one piece ----------
+let regroupPending = 0;
+function regroupSoon(): void { cancelAnimationFrame(regroupPending); regroupPending = requestAnimationFrame(regroup); }
+/** Finds which boxes belong together as a shape. Runs after every change; only looks closely at boxes that are new or moved. */
+function regroup(): void {
+  if (!level || edit || modal || gizmo.dragging || isDraggingNumber()) return;
+  const lv = level;
+  const changed = view.solids.refresh(lv, (o, i) => {
+    const lb = isBox(o.prefab) ? view.localBox(o.prefab) : null;
+    return lb ? { index: i, obj: o, box: objectBox(o, lb) } : null;
+  }, (srcs) => shapes.recall(srcs), view.solidMaterial);
+  if (!changed) return;
+  view.update(lv, lv.objects.keys());
+  // a shape is selected whole
+  for (const i of [...selected]) for (const m of view.solids.members(lv, i) ?? []) selected.add(m);
+  afterSelection();
+}
+/** The selected objects as units: single objects, and shapes with all their boxes. */
+function units(of: Iterable<number> = selected): number[][] {
+  const done = new Set<number>(), out: number[][] = [];
+  for (const i of of) {
+    if (done.has(i)) continue;
+    const u = view.solids.members(level!, i) ?? [i];
+    for (const m of u) done.add(m);
+    out.push(u);
+  }
+  return out;
+}
+const isShape = (unit: number[]) => unit.length > 1;
+/** The middle of a shape, or an object's own position. */
+function unitCenter(unit: number[]): THREE.Vector3 {
+  const pts = isShape(unit) ? view.solids.points(level!, unit[0]!) : null;
+  return pts ? new THREE.Box3().setFromPoints(pts).getCenter(new THREE.Vector3()) : toThreePos(level!.objects[unit[0]!]!.position);
+}
+function selectionCenter(): THREE.Vector3 {
+  const all = units(), c = new THREE.Vector3();
+  for (const u of all) c.add(unitCenter(u));
+  return c.multiplyScalar(1 / all.length);
+}
+
+// ---------- keep the open level through a reload ----------
+let copyTimer = 0;
+function keepCopy(): void {
+  clearTimeout(copyTimer); copyTimer = 0;
+  if (level && file) void remember({ file: { ...file, bytes: writeLevel(level) }, dirty, savedPath, camera: rig.pose, at: Date.now() });
+}
+function keepCopySoon(): void { clearTimeout(copyTimer); copyTimer = window.setTimeout(keepCopy, 1500); }
+document.addEventListener("visibilitychange", () => { if (document.hidden) keepCopy(); });
+async function putBack(s: Saved): Promise<void> {
+  await openFile(s.file);
+  if (!level) return;
+  dirty = s.dirty; savedPath = s.savedPath; rig.pose = s.camera;
+  refreshTop(); keepCopy();
+  status(`Back to ${title()}`);
+}
+/** After a reload, the level comes straight back. In a new tab, the start screen offers it. */
+async function offerLast(): Promise<void> {
+  const last = await recall();
+  if (!last || level) return;
+  if (last.sameTab) { await putBack(last.saved); return; }
+  const name = (last.saved.file.meta?.title as string | undefined) || last.saved.file.name.replace(/\.(zip|bin)$/i, "");
+  const b = button(`Continue with ${name}${last.saved.dirty ? " (unsaved changes)" : ""}`, () => void putBack(last.saved));
+  b.className = "wide";
+  $("btnBrowse").after(b);
+}
 
 // ---------- open / save / test ----------
 async function openFile(f: OpenedFile): Promise<void> {
@@ -166,6 +234,7 @@ async function openFile(f: OpenedFile): Promise<void> {
     scene.add(terrain);
     applyShade();
     await view.rebuild(lvl);
+    regroup();
     document.body.classList.remove("empty");
     const start = lvl.objects.find((o) => o.prefab === "Objects/PlayerStartPosition");
     const at = start ? toThreePos(start.position) : new THREE.Vector3(0, 400, -1000);
@@ -174,6 +243,7 @@ async function openFile(f: OpenedFile): Promise<void> {
     afterSelection();
     renderProps(); renderTerrainBar();
     status(`Opened ${f.name}: ${count(lvl.objects.length, "object")}`);
+    keepCopySoon();
   } catch (e) {
     toast(`Couldn't open ${f.name}: ${(e as Error).message}`, 6000);
     status("Open failed");
@@ -235,7 +305,7 @@ async function doSave(askForPath: boolean): Promise<void> {
   try {
     const p = await saveBytes(bytes, name, savedPath, askForPath);
     if (p) savedPath = p;
-    if (p || !isTauri) { dirty = false; refreshTop(); toast(p ? `Saved ${p}` : `Downloaded ${name}`); }
+    if (p || !isTauri) { dirty = false; keepCopySoon(); refreshTop(); toast(p ? `Saved ${p}` : `Downloaded ${name}`); }
   } catch (e) {
     toast(`Save failed: ${(e as Error).message}`, 6000);
   }
@@ -392,11 +462,9 @@ type SelMode = "set" | "add" | "toggle" | "remove";
 function setSelection(indices: Iterable<number>, mode: SelMode = "set"): void {
   if (edit) exitEdit(true);
   if (mode === "set") selected.clear();
-  for (const i of indices) {
-    if (!level || !level.objects[i]) continue;
-    if (mode === "remove") selected.delete(i);
-    else if (mode === "toggle" && selected.has(i)) selected.delete(i);
-    else { selected.delete(i); selected.add(i); }
+  if (level) for (const unit of units([...indices].filter((i) => level!.objects[i]))) {
+    const off = mode === "remove" || (mode === "toggle" && selected.has(unit[0]!));
+    for (const i of unit) { selected.delete(i); if (!off) selected.add(i); }
   }
   afterSelection();
 }
@@ -532,29 +600,34 @@ interface Xform {
   basis0: THREE.Quaternion; // the active object's own orientation
   snapPts: THREE.Vector3[]; // selection's snap points at the start (three space)
   bottom: number; // selection's lowest point minus pivot.y (for surface snap)
+  /** For boxes of a shape: the shape's middle, which they turn around together. */
+  own: Map<number, THREE.Vector3>;
+  shapes: { unit: number[]; cells: THREE.Vector3[][] }[];
+  factor: THREE.Vector3 | null; // the last scale applied
 }
 const snapper = new PointSnapper();
 
 function beginXform(): Xform | null {
   if (!level || !selected.size) return null;
   const originals = new Map<number, LevelObject>();
-  const pivot = new THREE.Vector3();
-  for (const i of selected) { originals.set(i, clone([level.objects[i]!])[0]!); pivot.add(toThreePos(level.objects[i]!.position)); }
-  pivot.multiplyScalar(1 / selected.size);
+  for (const i of selected) originals.set(i, clone([level.objects[i]!])[0]!);
+  const pivot = selectionCenter();
+  const own = new Map<number, THREE.Vector3>(), whole = units().filter(isShape);
+  for (const u of whole) { const c = unitCenter(u); for (const i of u) own.set(i, c); }
   if (settings.pivot === "point" && customPivot) pivot.copy(customPivot);
   const a = activeIndex();
   const basis = a >= 0 ? toThreeQuat(level.objects[a]!.rotation).normalize() : new THREE.Quaternion();
   const snapPts: THREE.Vector3[] = [];
   let minY = Infinity;
-  const all = [...selected];
+  const all = units().map((u) => u[0]!);
   for (const i of all) {
-    const c = view.corners(level, i);
+    const c = view.points(level, i);
     for (const p of c) minY = Math.min(minY, p.y);
     if (all.length <= 40) snapPointsOfBox(c, snapPts);
   }
   if (all.length > 40) { // big selection: just its overall box
     const box = new THREE.Box3();
-    for (const i of all) for (const p of view.corners(level, i)) box.expandByPoint(p);
+    for (const i of all) for (const p of view.points(level, i)) box.expandByPoint(p);
     const c: THREE.Vector3[] = [];
     for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) c.push(new THREE.Vector3(x, y, z));
     snapPointsOfBox(c, snapPts);
@@ -563,14 +636,15 @@ function beginXform(): Xform | null {
   const targets: THREE.Vector3[] = [];
   if (settings.snap.mode === "points") {
     const radius = 400;
-    level.objects.forEach((o, i) => {
-      if (selected.has(i) || view.isHidden(level!, i)) return;
-      if (toThreePos(o.position).distanceTo(pivot) > radius) return;
-      snapPointsOfBox(view.corners(level!, i), targets);
-    });
+    for (const [i] of units(level.objects.keys())) {
+      if (selected.has(i!) || view.isHidden(level, i!)) continue;
+      if (toThreePos(level.objects[i!]!.position).distanceTo(pivot) > radius) continue;
+      snapPointsOfBox(view.points(level, i!), targets);
+    }
   }
   snapper.setTargets(targets);
-  return { before: clone(level.objects), originals, pivot, basis: basis.clone(), basis0: basis, snapPts, bottom: (isFinite(minY) ? minY : pivot.y) - pivot.y };
+  return { before: clone(level.objects), originals, pivot, basis: basis.clone(), basis0: basis, snapPts, bottom: (isFinite(minY) ? minY : pivot.y) - pivot.y,
+    own, shapes: whole.map((unit) => ({ unit, cells: view.solids.cells(level!, unit[0]!)! })), factor: null };
 }
 
 /** Snap a free move delta using the current snap mode. `axes` limits which three.js axes may change. */
@@ -598,6 +672,8 @@ function snapDelta(x: Xform, delta: THREE.Vector3, axes: [boolean, boolean, bool
 
 /** Do objects swing around the pivot (median of several, or a picked point) rather than turning in place? */
 const pivotMoves = (x: Xform) => (settings.pivot === "median" && x.originals.size > 1) || (settings.pivot === "point" && !!customPivot);
+/** What object i turns or scales around, or null when that's its own position. */
+const aroundOf = (x: Xform, i: number) => (pivotMoves(x) ? x.pivot : x.own.get(i) ?? null);
 
 function applyTranslate(x: Xform, delta: THREE.Vector3): void {
   if (!level) return;
@@ -607,7 +683,8 @@ function applyRotate(x: Xform, dq: THREE.Quaternion): void {
   if (!level) return;
   for (const [i, o] of x.originals) {
     const obj = level.objects[i]!;
-    if (pivotMoves(x)) obj.position = fromThreePos(toThreePos(o.position).sub(x.pivot).applyQuaternion(dq).add(x.pivot));
+    const c = aroundOf(x, i);
+    if (c) obj.position = fromThreePos(toThreePos(o.position).sub(c).applyQuaternion(dq).add(c));
     obj.rotation = fromThreeQuat(dq.clone().multiply(toThreeQuat(o.rotation)));
   }
 }
@@ -615,12 +692,14 @@ function applyRotate(x: Xform, dq: THREE.Quaternion): void {
 function applyScale(x: Xform, f: THREE.Vector3): void {
   if (!level) return;
   const inv = x.basis.clone().invert();
+  x.factor = f.clone();
   for (const [i, o] of x.originals) {
     const obj = level.objects[i]!;
     obj.scale = [o.scale[0] * f.x, o.scale[1] * f.y, o.scale[2] * f.z];
-    if (pivotMoves(x)) {
-      const off = toThreePos(o.position).sub(x.pivot).applyQuaternion(inv).multiply(f).applyQuaternion(x.basis);
-      obj.position = fromThreePos(off.add(x.pivot));
+    const c = aroundOf(x, i);
+    if (c) {
+      const off = toThreePos(o.position).sub(c).applyQuaternion(inv).multiply(f).applyQuaternion(x.basis);
+      obj.position = fromThreePos(off.add(c));
     }
   }
 }
@@ -680,9 +759,33 @@ function endXform(x: Xform, label: string, record = true): void {
   snapMarker.visible = false;
   rememberXform(x);
   if (record) history.push(label, x.before);
+  reshapeStretched(x);
   markDirty();
   placeGizmo();
   renderProps();
+}
+/**
+ * Stretching a shape in one direction can't be done by stretching its tilted boxes. So the real shape
+ * is stretched, and new boxes are made for it.
+ */
+function reshapeStretched(x: Xform): void {
+  const f = x.factor;
+  if (!level || !f || !x.shapes.length || (Math.abs(f.x - f.y) < 1e-6 && Math.abs(f.y - f.z) < 1e-6)) return;
+  const inv = x.basis.clone().invert(), keep = new Set([...selected].map((i) => level!.objects[i]!.id)), gone = new Set<number>();
+  const added: LevelObject[] = [];
+  for (const { unit, cells } of x.shapes) {
+    const c = aroundOf(x, unit[0]!)!, first = x.originals.get(unit[0]!)!, mesh = new EditMesh();
+    for (const pts of cells) mesh.addCell(pts.map((p) => p.clone().sub(c).applyQuaternion(inv).multiply(f).applyQuaternion(x.basis).add(c)), unit, { prefab: first.prefab, color: first.color, concreteType: first.concreteType });
+    editStatics = staticsNear(mesh.verts, new Set(unit));
+    added.push(...shapeObjects(commitMesh(mesh, unit, commitCtx())));
+    for (const i of unit) gone.add(level.objects[i]!.id);
+  }
+  editStatics = [];
+  level.objects = [...added, ...level.objects.filter((o) => !gone.has(o.id))];
+  for (const o of added) keep.add(o.id);
+  selected.clear();
+  level.objects.forEach((o, i) => { if (keep.has(o.id)) selected.add(i); });
+  view.rebuild(level).then(() => { regroup(); afterSelection(); });
 }
 function cancelXform(x: Xform): void {
   if (!level) return;
@@ -733,9 +836,7 @@ function placeGizmo(): void {
     return;
   }
   if (!level || !selected.size || modal || terrainMode) { gizmo.place(null, new THREE.Quaternion()); return; }
-  const pivot = new THREE.Vector3();
-  for (const i of selected) pivot.add(toThreePos(level.objects[i]!.position));
-  pivot.multiplyScalar(1 / selected.size);
+  const pivot = selectionCenter();
   if (settings.pivot === "point" && customPivot) pivot.copy(customPivot);
   const a = activeIndex();
   const q = settings.orientation === "local" || settings.tool === "scale" ? toThreeQuat(level.objects[a]!.rotation).normalize() : new THREE.Quaternion();
@@ -1038,8 +1139,17 @@ function selectSimilar(): void {
 function resetRotation(): void {
   if (!level || !selected.size) return;
   history.push("Reset rotation", level.objects);
-  for (const i of selected) {
-    const o = level.objects[i]!;
+  for (const unit of units()) {
+    const i = unit.at(-1)!, o = level.objects[i]!;
+    if (isShape(unit)) { // turn it back as a whole, by as much as its main box is turned
+      const c = unitCenter(unit), back = toThreeQuat(o.rotation).normalize().invert();
+      for (const k of unit) {
+        const b = level.objects[k]!;
+        b.position = fromThreePos(toThreePos(b.position).sub(c).applyQuaternion(back).add(c));
+        b.rotation = fromThreeQuat(back.clone().multiply(toThreeQuat(b.rotation)));
+      }
+      continue;
+    }
     const before = view.center(level, i);
     o.rotation = [0, 0, 0, 1];
     view.update(level, [i]);
@@ -1059,8 +1169,8 @@ function dropToGround(): void {
   const rc = new THREE.Raycaster();
   const ex = new Set(selected);
   let moved = 0;
-  for (const i of selected) {
-    const c = view.corners(level, i);
+  for (const unit of units()) {
+    const c = view.points(level, unit[0]!);
     if (!c.length) continue;
     const box = new THREE.Box3().setFromPoints(c);
     const center = box.getCenter(new THREE.Vector3());
@@ -1070,9 +1180,11 @@ function dropToGround(): void {
     const oh = view.pick(rc, level, { exclude: ex, includeLocked: true });
     if (oh) best = Math.min(best, oh.point.distanceTo(rc.ray.origin));
     if (!isFinite(best)) continue;
-    const p = toThreePos(level.objects[i]!.position);
-    p.y -= best - 0.05;
-    level.objects[i]!.position = fromThreePos(p);
+    for (const i of unit) {
+      const p = toThreePos(level.objects[i]!.position);
+      p.y -= best - 0.05;
+      level.objects[i]!.position = fromThreePos(p);
+    }
     moved++;
   }
   view.update(level, selected);
@@ -1083,31 +1195,31 @@ function dropToGround(): void {
 
 /** Align selected objects' boxes along a game axis (0 X, 1 Y, 2 Z). */
 function align(axis: number, where: "min" | "center" | "max"): void {
-  if (!level || selected.size < 2) return;
+  if (!level || units().length < 2) return;
   history.push(`Align ${"XYZ"[axis]} ${where}`, level.objects);
-  const info = [...selected].map((i) => {
-    const pts = view.corners(level!, i).map((p) => fromThreePos(p)[axis]!);
+  const info = units().map((unit) => {
+    const pts = view.points(level!, unit[0]!).map((p) => fromThreePos(p)[axis]!);
     const lo = Math.min(...pts), hi = Math.max(...pts);
-    return { i, lo, hi, c: (lo + hi) / 2 };
+    return { unit, lo, hi, c: (lo + hi) / 2 };
   });
   const lo = Math.min(...info.map((d) => d.lo)), hi = Math.max(...info.map((d) => d.hi));
   for (const d of info) {
     const shift = where === "min" ? lo - d.lo : where === "max" ? hi - d.hi : (lo + hi) / 2 - d.c;
-    level.objects[d.i]!.position[axis] += shift;
+    for (const i of d.unit) level.objects[i]!.position[axis] += shift;
   }
   view.update(level, selected);
   afterSelection();
   markDirty();
 }
 function distribute(axis: number): void {
-  if (!level || selected.size < 3) return;
+  if (!level || units().length < 3) return;
   history.push(`Distribute ${"XYZ"[axis]}`, level.objects);
-  const info = [...selected].map((i) => {
-    const pts = view.corners(level!, i).map((p) => fromThreePos(p)[axis]!);
-    return { i, c: (Math.min(...pts) + Math.max(...pts)) / 2 };
+  const info = units().map((unit) => {
+    const pts = view.points(level!, unit[0]!).map((p) => fromThreePos(p)[axis]!);
+    return { unit, c: (Math.min(...pts) + Math.max(...pts)) / 2 };
   }).sort((a, b) => a.c - b.c);
   const first = info[0]!.c, last = info[info.length - 1]!.c, step = (last - first) / (info.length - 1);
-  info.forEach((d, k) => { level!.objects[d.i]!.position[axis] += first + step * k - d.c; });
+  info.forEach((d, k) => { for (const i of d.unit) level!.objects[i]!.position[axis] += first + step * k - d.c; });
   view.update(level, selected);
   afterSelection();
   markDirty();
@@ -1116,7 +1228,7 @@ function distribute(axis: number): void {
 function frameIndices(idx: number[]): void {
   if (!level || !idx.length) return;
   const box = new THREE.Box3();
-  for (const i of idx.slice(0, 5000)) for (const c of view.corners(level, i)) box.expandByPoint(c);
+  for (const [i] of units(idx).slice(0, 5000)) for (const c of view.points(level, i!)) box.expandByPoint(c);
   if (box.isEmpty()) return;
   const sphere = box.getBoundingSphere(new THREE.Sphere());
   rig.frame(sphere.center, sphere.radius);
@@ -1139,6 +1251,7 @@ function setShade(shade: Shade): void {
   if (shade !== "wire") plainShade = shade;
   settings.shade = shade; saveSettings();
   applyShade(); syncToolbar();
+  if (level) afterSelection();
 }
 let plainShade: Shade = settings.shade === "wire" ? "game" : settings.shade;
 function toggleWire(): void { setShade(settings.shade === "wire" ? plainShade : "wire"); }
@@ -1150,7 +1263,8 @@ function applyShade(): void {
   fog.color.set(sky); fog.near = game ? 900 : 500; fog.far = game ? 3200 : 2600;
   sky1.color.set(game ? 0xdfefff : 0xffffff); sky1.groundColor.set(game ? 0x5b5f68 : 0x9c9c9c); sky1.intensity = game ? 1.1 : 2.1;
   sun.color.set(game ? 0xfff4e6 : 0xffffff); sun.intensity = game ? 2.6 : 1.5;
-  view.setShade(settings.shade);
+  view.setShade(settings.shade, settings.solidShapes && settings.shade !== "wire", level);
+  if (level) { regroup(); view.showSelection(level, selected); }
   if (terrain) shadeTerrain(terrain, settings.shade);
 }
 function toggleSnap(): void { settings.snap.enabled = !settings.snap.enabled; saveSettings(); syncToolbar(); applyGizmoSnap(); }
@@ -1310,7 +1424,9 @@ $("propsBody").addEventListener("focusout", scheduleProps);
 /** "1x1x1 concrete block", or "8 objects". */
 function selectionName(): string {
   if (!level || !selected.size) return "";
-  if (selected.size > 1) return count(selected.size, "object");
+  const all = units(), n = all.filter(isShape).length;
+  if (all.length > 1) return n === all.length ? count(n, "shape") : count(all.length, "object");
+  if (n) return "Shape";
   return displayName(level.objects[activeIndex()]!.prefab);
 }
 
@@ -1343,7 +1459,30 @@ function forSelection(label: string, fn: (o: LevelObject, v: number) => void): P
   };
 }
 const AXES = ["X", "Y", "Z"];
+/** One undo step per drag for numbers that move, turn or stretch the selection as the tools do. */
+function byTool(label: string, change: (x: Xform, v: number) => void): Pick<NumberOptions, "set" | "begin" | "drag" | "end"> {
+  let x: Xform | null = null;
+  const drag = (v: number) => { if (x) { change(x, v); previewXform(x); } };
+  return { begin: () => { x = beginXform(); }, drag, end: () => { if (x) endXform(x, label); x = null; }, set: (v) => { x = beginXform(); drag(v); if (x) endXform(x, label); x = null; } };
+}
+/** Position, rotation and size of one shape, as if it were a single object. */
+function shapeTransform(unit: number[]): HTMLElement[] {
+  const main = level!.objects[unit.at(-1)!]!, q = toThreeQuat(main.rotation).normalize(), back = q.clone().invert();
+  const center = fromThreePos(unitCenter(unit)), turn = unityEuler(main.rotation);
+  const size = new THREE.Box3().setFromPoints(view.solids.points(level!, unit[0]!)!.map((p) => p.applyQuaternion(back))).getSize(new THREE.Vector3()).toArray();
+  const axes = (name: string, step: number, get: number[], opts: (k: number) => Partial<NumberOptions> & Pick<NumberOptions, "set">) => {
+    const g = document.createElement("div"); g.className = "axes";
+    AXES.forEach((a, k) => g.append(line(k ? a : `${name} ${a}`, numberField({ name: `${name} ${a}`, value: get[k]!, step, ...opts(k) }))));
+    return g;
+  };
+  return [
+    axes("Position", 0.05, center, (k) => byTool("Move", (x, v) => { const to = [...center] as [number, number, number]; to[k] = v; applyTranslate(x, toThreePos(to).sub(toThreePos(center))); })),
+    axes("Rotation", 0.5, turn, (k) => byTool("Rotate", (x, v) => { const e = [...turn] as [number, number, number]; e[k] = v; applyRotate(x, toThreeQuat(unityQuatFromEuler(e)).multiply(back)); })),
+    axes("Size", 0.02, size, (k) => ({ min: 0.05, ...byTool("Scale", (x, v) => { x.basis.copy(q); applyScale(x, new THREE.Vector3().setScalar(1).setComponent(k, v / size[k]!)); }) })),
+  ];
+}
 function objectPanels(): HTMLElement[] {
+  const all = units(), shape = all.length === 1 && isShape(all[0]!) ? all[0]! : null;
   const objs = [...selected].map((i) => level!.objects[i]!), first = level!.objects[activeIndex()]!;
   const euls = objs.map((o) => unityEuler(o.rotation));
   /** Three rows, X to Z. With several objects, a typed value applies to all and blanks mean "mixed". */
@@ -1354,14 +1493,15 @@ function objectPanels(): HTMLElement[] {
   };
   return [
     ...(selected.size === 1 && view.isPlaceholder(first.prefab) ? [note("No model for this yet. Shown as a box.", "warn")] : []),
-    section("Transform",
+    ...(shape ? [section("Transform", ...shapeTransform(shape)), section("Shape", line("Made of", count(shape.length, "box").replace("boxs", "boxes")), note("Shown as one piece. Wireframe shows the boxes."), buttonRow(button("Split into boxes", splitSelection)))]
+      : all.some(isShape) ? [note("Move, turn and scale these together with the tools.")] : [section("Transform",
       axes("Position", "Move", 0.05, (k) => same(objs.map((o) => o.position[k]!)), (o, k, v) => { o.position[k] = v; }),
       axes("Rotation", "Rotate", 0.5, (k) => same(euls.map((e) => e[k]!)), (o, k, v) => { const e = unityEuler(o.rotation); e[k] = v; o.rotation = unityQuatFromEuler(e); }),
-      axes("Scale", "Scale", 0.01, (k) => same(objs.map((o) => o.scale[k]!)), (o, k, v) => { o.scale[k] = v; })),
+      axes("Scale", "Scale", 0.01, (k) => same(objs.map((o) => o.scale[k]!)), (o, k, v) => { o.scale[k] = v; }))]),
     section("Quick actions",
       buttonRow(button("Duplicate", () => duplicate(false), keyFor("dup")), button("Delete", deleteSelection, keyFor("del"))),
       buttonRow(button("Drop to ground", dropToGround, "End"), button("Reset rotation", resetRotation)),
-      buttonRow(button("Set pivot", startPivotPick, "Pick a point to rotate and scale around"), ...(selected.size >= 2 ? [button("Subtract", subtractSelection, "Cut the last selected object out of the others")] : [])),
+      buttonRow(button("Set pivot", startPivotPick, "Pick a point to rotate and scale around"), ...(all.length >= 2 ? [button("Subtract", subtractSelection, "Cut the last selected object out of the others")] : [])),
       ...(objs.some((o) => isBox(o.prefab)) ? [buttonRow(button("Edit shape", enterEdit, "Tab"))] : [])),
     section("Visibility",
       buttonRow(button("Hide", hideSelected, "H"), button("Lock", lockSelected, "Unlock it in the list above")),
@@ -1381,9 +1521,9 @@ function arrangePanels(): HTMLElement[] {
     section("Mirror",
       line("Copy across", buttonRow(...three((k) => button(AXES[k]!, () => mirrorSelection(k, true), `A mirrored copy on the +${AXES[k]} side`)))),
       line("Flip", buttonRow(...three((k) => button(AXES[k]!, () => mirrorSelection(k, false)))))),
-    section("Align", ...(selected.size < 2 ? [note("Select two or more objects.")] : three((k) => line(AXES[k]!, buttonRow(
+    section("Align", ...(units().length < 2 ? [note("Select two or more objects.")] : three((k) => line(AXES[k]!, buttonRow(
       button("Min", () => align(k, "min")), button("Mid", () => align(k, "center")), button("Max", () => align(k, "max")),
-      ...(selected.size >= 3 ? [button("Spread", () => distribute(k), `Space evenly along ${AXES[k]}`)] : [])))))),
+      ...(units().length >= 3 ? [button("Spread", () => distribute(k), `Space evenly along ${AXES[k]}`)] : [])))))),
   ];
 }
 function colorInput(color: [number, number, number] | null, set: (c: [number, number, number]) => void): HTMLInputElement {
@@ -1411,7 +1551,14 @@ function editPanels(tab: PropsTab): HTMLElement[] {
   const cells = new Set<number>();
   if (ed.selMode === "face") for (const k of ed.selFaces) { const f = ed.mesh.face(k); if (f) cells.add(f.cell); }
   else for (const k of ed.selEdges) { const e = ed.mesh.edge(k); if (e) ed.mesh.cellsWith([e.a, e.b]).forEach((c) => cells.add(c)); }
-  if (tab !== "surface") return [note(cells.size ? `${count(cells.size, "part")} selected` : "Nothing selected"), section("Finish", buttonRow(button("Cancel", () => exitEdit(false), "Discard changes"), button("Done", () => exitEdit(true), "Tab")))];
+  if (tab !== "surface") return [
+    note(cells.size ? `${count(cells.size, "part")} selected` : "Nothing selected"),
+    section("Boxes",
+      line("Makes", ed.changedSinceEnter ? (ed.piecesCount > 0 ? count(ed.piecesCount, "box").replace("boxs", "boxes") : "Counting…") : "No changes yet"),
+      line("Precision", numberField({ name: "Precision", value: settings.precision, min: 0.02, max: 0.3, step: 0.01, bar: true, set: (v) => { settings.precision = v; saveSettings(); ed.countPieces(); }, drag: (v) => { settings.precision = v; }, end: () => { saveSettings(); ed.countPieces(); } })),
+      note("The game only has boxes, so slanted sides take several. Higher uses fewer, lower is sharper.")),
+    section("Finish", buttonRow(button("Cancel", () => exitEdit(false), "Discard changes"), button("Done", () => exitEdit(true), "Tab"))),
+  ];
   const target = cells.size ? [...cells] : ed.mesh.cells.map((_, i) => i);
   const first = ed.mesh.cells[target[0]!]!.style;
   const restyle = (fn: (st: typeof first) => void) => {
@@ -1629,6 +1776,7 @@ const menus: Record<string, () => Items> = {
   ],
   window: () => [
     { label: "Full screen", keys: shownKey("full"), on: layout.full, run: toggleFull }, "-",
+    { label: "Shapes as one piece", on: settings.solidShapes, run: () => { settings.solidShapes = !settings.solidShapes; saveSettings(); applyShade(); afterSelection(); } },
     { label: "Object buttons over the level", on: settings.objectBar, run: () => { settings.objectBar = !settings.objectBar; saveSettings(); refreshActions(); } },
     { label: "Mouse hints", on: settings.showMouseHint, run: () => { settings.showMouseHint = !settings.showMouseHint; saveSettings(); applyInterfaceSettings(); } },
     { label: "Outline on hover", on: settings.hoverOutline, run: () => { settings.hoverOutline = !settings.hoverOutline; saveSettings(); applyInterfaceSettings(); } },
@@ -1647,7 +1795,7 @@ const menus: Record<string, () => Items> = {
   object: () => [
     { label: "Edit shape", keys: "Tab", run: enterEdit }, "-",
     { label: "Duplicate", keys: keyFor("dup"), run: () => duplicate(false) }, { label: "Repeat", keys: "Shift+R", sub: [1, 5, 10, 20].map((n) => ({ label: `Repeat ×${n}`, run: () => repeatLast(n) })) }, { label: "Mirror", keys: "Ctrl+M", sub: mirrorItems() }, "-",
-    { label: "Reset rotation", run: resetRotation }, { label: "Drop to ground", keys: "End", run: dropToGround }, { label: "Set pivot", run: startPivotPick }, { label: "Subtract", run: subtractSelection }, { label: "Save as part", run: saveAsPart }, "-",
+    { label: "Reset rotation", run: resetRotation }, { label: "Drop to ground", keys: "End", run: dropToGround }, { label: "Set pivot", run: startPivotPick }, { label: "Subtract", run: subtractSelection }, { label: "Join into one shape", run: joinSelection }, { label: "Split into boxes", run: splitSelection }, { label: "Save as part", run: saveAsPart }, "-",
     { label: "Show or hide", sub: visibilityItems() }, { label: "Test this feature", run: () => doTest("feature") }, { label: "Delete", keys: keyFor("del"), run: deleteSelection },
   ],
   shape: () => shapeItems(),
@@ -1678,6 +1826,7 @@ const outliner = new Outliner($("outlinerList"), $<HTMLInputElement>("outlinerFi
   setHidden: (ids, h) => setHidden(ids, h),
   setLocked: (ids, l) => setLocked(ids, l),
   frame: (idx) => frameIndices(idx),
+  shapeOf: (i) => (level ? view.solids.members(level, i) : null),
   menu: (e, idx) => { if (!idx.every((i) => selected.has(i))) setSelection(idx); openMenu(e.clientX, e.clientY, contextActions()); },
 });
 
@@ -1804,6 +1953,32 @@ function commitCtx(): CommitCtx {
     refRotation: (i) => (level?.objects[i] ? toThreeQuat(level.objects[i]!.rotation).normalize() : null),
   };
 }
+const shapes = new ShapeMemory(localStorage);
+/** New level objects for the boxes of an edited shape. Remembers the shape, for editing it again later. */
+function shapeObjects(r: Commit): LevelObject[] {
+  const ids = new Set(level!.objects.map((o) => o.id));
+  const lbOf = (prefab: string) => view.localBox(prefab) ?? unitBox;
+  const objs = r.add.map((a) => {
+    const o = boxToObject(a.box, a.style, lbOf(a.style.prefab), newObjectId(level!, ids));
+    ids.add(o.id);
+    return o;
+  });
+  view.solids.lookAgain();
+  // Parts that touch were made as one thing, so they stay one piece: remember them together.
+  const parts = r.parts.map((cells, k) => {
+    const mine = objs.filter((_, i) => r.add[i]!.part === k);
+    return { cells, ids: mine.map((o) => o.id), boxes: mine.map((o) => objectBox(o, lbOf(o.prefab))), look: mine[0] ? objectStyleKey(mine[0]) : "" };
+  });
+  const whole: typeof parts = [];
+  for (const p of parts) {
+    const near = whole.filter((w) => w.look === p.look && w.boxes.some((a) => p.boxes.some((b) => boxesTouch(a, b))));
+    for (const w of near) whole.splice(whole.indexOf(w), 1);
+    const all = [...near, p];
+    whole.push({ cells: all.flatMap((w) => w.cells), ids: all.flatMap((w) => w.ids), boxes: all.flatMap((w) => w.boxes), look: p.look });
+  }
+  shapes.remember(whole);
+  return objs;
+}
 const editCtx: EditCtx = {
   scene, camera, canvas, rayFrom, toScreen, hint, status, snapping,
   snapStep: () => settings.snap.move, rotateStep: () => settings.snap.rotate,
@@ -1827,7 +2002,7 @@ function enterEdit(): void {
   }
   armPrefab(null);
   const srcs = idx.map((i) => ({ index: i, obj: level!.objects[i]!, box: objectBox(level!.objects[i]!, view.localBox(level!.objects[i]!.prefab)!) }));
-  const mesh = buildEditMesh(srcs, (o) => ({ prefab: o.prefab, color: o.color ? [...o.color] as [number, number, number] : null, concreteType: o.concreteType }));
+  const mesh = buildEditMesh(srcs, (o) => ({ prefab: o.prefab, color: o.color ? [...o.color] as [number, number, number] : null, concreteType: o.concreteType }), shapes.recall(srcs));
   editStatics = staticsNear(mesh.verts, new Set(idx));
   for (const i of idx) view.suppressed.add(level.objects[i]!.id);
   view.update(level, idx);
@@ -1854,12 +2029,7 @@ function exitEdit(apply = true): void {
   if (apply && s.changedSinceEnter) {
     const r = commitMesh(s.mesh, s.src, commitCtx());
     history.push("Edit shape", level.objects);
-    const ids = new Set(level.objects.map((o) => o.id));
-    const added = r.add.map((a) => {
-      const o = boxToObject(a.box, a.style, view.localBox(a.style.prefab) ?? unitBox, newObjectId(level!, ids));
-      ids.add(o.id);
-      return o;
-    });
+    const added = shapeObjects(r);
     const keptIds = new Set(s.src.filter((i) => !r.remove.has(i)).map((i) => level!.objects[i]!.id));
     level.objects = level.objects.filter((_, i) => !r.remove.has(i));
     level.objects.unshift(...added);
@@ -1904,7 +2074,7 @@ function mirrorSelection(axis: number, copy: boolean): void {
   const idx = [...selected].sort((a, b) => a - b);
   const a3 = threeAxis(axis);
   let lo = Infinity, hi = -Infinity;
-  for (const i of idx) for (const p of view.corners(level, i)) { const d = p.dot(a3); lo = Math.min(lo, d); hi = Math.max(hi, d); }
+  for (const i of idx) for (const p of view.points(level, i)) { const d = p.dot(a3); lo = Math.min(lo, d); hi = Math.max(hi, d); }
   if (!isFinite(lo)) return;
   const c = copy ? hi : (lo + hi) / 2;
   const refl = (v: THREE.Vector3, point: boolean) => v.clone().addScaledVector(a3, -2 * (v.dot(a3) - (point ? c : 0)));
@@ -1932,39 +2102,46 @@ function mirrorSelection(axis: number, copy: boolean): void {
 
 /** Cut the active (last clicked) object out of the other selected blocks: doors, windows, holes. */
 function subtractSelection(): void {
-  if (!level || selected.size < 2) { toast("Select the blocks to cut, then Shift+click the cutter."); return; }
-  const cutterI = activeIndex();
-  const cutter = level.objects[cutterI]!;
-  const cb = objectBox(cutter, view.localBox(cutter.prefab) ?? unitBox);
-  const targets = [...selected].filter((i) => i !== cutterI && isBox(level!.objects[i]!.prefab) && boxesTouch(objectBox(level!.objects[i]!, view.localBox(level!.objects[i]!.prefab)!), cb, -1e-4));
+  const all = units();
+  if (!level || all.length < 2) { toast("Select what to cut, then Shift+click the cutter."); return; }
+  const lv = level;
+  const blocks = (u: number[]) => u.filter((i) => isBox(lv.objects[i]!.prefab)).map((i) => objectBox(lv.objects[i]!, view.localBox(lv.objects[i]!.prefab)!));
+  /** The convex pieces of a shape, or of a single block. */
+  const cellsOf = (u: number[]) => view.solids.cells(lv, u[0]!) ?? [boxCorners8(objectBox(lv.objects[u[0]!]!, view.localBox(lv.objects[u[0]!]!.prefab) ?? unitBox))];
+  const last = activeIndex(), cutter = all.find((u) => u.includes(last))!;
+  const cutBoxes = isShape(cutter) ? blocks(cutter) : [objectBox(lv.objects[last]!, view.localBox(lv.objects[last]!.prefab) ?? unitBox)];
+  const targets = all.filter((u) => u !== cutter && blocks(u).some((a) => cutBoxes.some((b) => boxesTouch(a, b, -1e-4))));
   if (!targets.length) { toast("The cutter (selected last) doesn't overlap a block."); return; }
-  const planes = [0, 1, 2].flatMap((k) => [1, -1].map((sgn) => {
-    const n = new THREE.Vector3().setComponent(k, sgn).applyQuaternion(cb.q);
-    return { n, d: n.dot(cb.center) + cb.size.getComponent(k) / 2 };
-  }));
+  const cutters = cellsOf(cutter).map((pts) => convexHull(pts));
   const mesh = new EditMesh();
-  for (const t of targets) {
-    const o = level.objects[t]!;
-    let rest: THREE.Vector3[] | null = boxCorners8(objectBox(o, view.localBox(o.prefab)!));
-    for (const pl of planes) {
-      if (!rest) break;
-      const out = clipPoints(rest, convexHull(rest), pl.n.clone().negate(), -pl.d);
-      if (out) mesh.addCell(out, [t], { prefab: o.prefab, color: o.color, concreteType: o.concreteType });
-      rest = clipPoints(rest, convexHull(rest), pl.n, pl.d);
-    }
+  for (const u of targets) {
+    const o = lv.objects[u[0]!]!;
+    let pieces = cellsOf(u);
+    for (const planes of cutters) pieces = pieces.flatMap((pts) => {
+      const left: THREE.Vector3[][] = [];
+      let rest: THREE.Vector3[] | null = pts;
+      for (const pl of planes) {
+        if (!rest) break;
+        const out = clipPoints(rest, convexHull(rest), pl.n.clone().negate(), -pl.d);
+        if (out && convexHull(out).length > 3) left.push(out);
+        rest = clipPoints(rest, convexHull(rest), pl.n, pl.d);
+        if (rest && convexHull(rest).length < 4) rest = null;
+      }
+      return rest ? left : [pts]; // (nothing inside the cutter: leave this piece whole)
+    });
+    for (const p of pieces) mesh.addCell(p, u, { prefab: o.prefab, color: o.color, concreteType: o.concreteType });
   }
   mesh.rebuild();
-  editStatics = staticsNear(mesh.verts, new Set([...targets, cutterI]));
-  const r = commitMesh(mesh, targets, commitCtx());
+  const src = targets.flat(), remove = new Set([...src, ...cutter]);
+  editStatics = staticsNear(mesh.verts, remove);
+  const r = commitMesh(mesh, src, commitCtx());
   editStatics = [];
   history.push("Subtract", level.objects);
-  const ids = new Set(level.objects.map((o) => o.id));
-  const added = r.add.map((a) => { const ob = boxToObject(a.box, a.style, view.localBox(a.style.prefab) ?? unitBox, newObjectId(level!, ids)); ids.add(ob.id); return ob; });
-  const remove = new Set([...targets, cutterI]);
+  const added = shapeObjects(r);
   level.objects = level.objects.filter((_, i) => !remove.has(i));
   insertObjects(added);
   markDirty();
-  status(`Cut ${count(targets.length, "block")} into ${added.length}. The cutter was removed.`);
+  status(`Cut ${count(targets.length, "piece")}. The cutter was removed.`);
 }
 
 function objBoxes(): (BoxOut | null)[] {
@@ -2027,6 +2204,31 @@ const mirrorItems = (): Items => [
   ...[0, 1, 2].map((a) => ({ label: `Flip in place on ${"XYZ"[a]}`, run: () => mirrorSelection(a, false) })),
 ];
 
+const boxesOf = (idx: number[]) => idx.filter((i) => isBox(level!.objects[i]!.prefab) && view.localBox(level!.objects[i]!.prefab)).map((i) => ({ index: i, obj: level!.objects[i]!, box: objectBox(level!.objects[i]!, view.localBox(level!.objects[i]!.prefab)!) }));
+/** Treats the selected blocks as one piece from now on. The level itself doesn't change. */
+function joinSelection(): void {
+  if (!level) return;
+  const srcs = boxesOf([...selected]);
+  if (srcs.length < 2) { toast("Select two or more blocks first."); return; }
+  if (new Set(srcs.map((s) => objectStyleKey(s.obj))).size > 1) { toast("Only blocks of the same kind and color can be one shape."); return; }
+  const mesh = buildEditMesh(srcs, (o) => ({ prefab: o.prefab, color: o.color, concreteType: o.concreteType }), shapes.recall(srcs));
+  shapes.forget(srcs);
+  shapes.remember([{ cells: mesh.cells.map((c) => c.v.map((i) => mesh.verts[i]!.clone())), ids: srcs.map((s) => s.obj.id), boxes: srcs.map((s) => s.box) }]);
+  view.solids.drop(srcs.map((s) => s.obj.id));
+  regroup();
+  status(`Joined ${srcs.length} blocks into one shape`);
+}
+function splitSelection(): void {
+  if (!level) return;
+  const srcs = boxesOf([...selected]);
+  if (!units().some(isShape)) { toast("Select a shape first."); return; }
+  shapes.forget(srcs);
+  view.solids.drop(srcs.map((s) => s.obj.id));
+  view.update(level, level.objects.keys());
+  regroup(); afterSelection();
+  status(`Split into ${srcs.length} blocks`);
+}
+
 // ---------- hover highlight ----------
 let hoverIndex = -1, hoverPending = 0, hoverEvent: { clientX: number; clientY: number } | null = null;
 function setHover(i: number | null): void {
@@ -2035,10 +2237,9 @@ function setHover(i: number | null): void {
   hoverIndex = idx;
   const g = hoverLines.geometry;
   if (idx < 0 || !level || selected.has(idx)) { hoverLines.visible = false; return; }
-  const c = view.corners(level, idx);
-  if (c.length !== 8) { hoverLines.visible = false; return; }
-  const E = [[0, 1], [0, 2], [0, 4], [1, 3], [1, 5], [2, 3], [2, 6], [3, 7], [4, 5], [4, 6], [5, 7], [6, 7]];
-  g.setAttribute("position", new THREE.Float32BufferAttribute(E.flatMap(([a, b]) => [c[a!]!.x, c[a!]!.y, c[a!]!.z, c[b!]!.x, c[b!]!.y, c[b!]!.z]), 3));
+  const c = view.outline(level, idx);
+  if (!c.length) { hoverLines.visible = false; return; }
+  g.setAttribute("position", new THREE.Float32BufferAttribute(c.flatMap((p) => p.toArray()), 3));
   g.computeBoundingSphere();
   hoverLines.visible = true;
 }
@@ -2556,7 +2757,7 @@ function drawPivotMarker(): void {
 function startPivotPick(): void {
   if (!level || !selected.size) { toast("Select something first."); return; }
   const pts: THREE.Vector3[] = [];
-  for (const i of [...selected].slice(0, 60)) snapPointsOfBox(view.corners(level, i), pts);
+  for (const [i] of units().slice(0, 60)) snapPointsOfBox(view.points(level, i!), pts);
   pivotPick = pts;
   pivotDots.geometry.setFromPoints(pts);
   pivotDots.visible = true;
@@ -2854,9 +3055,11 @@ syncToolbar();
 refreshActions();
 buildPalette();
 afterSelection();
+void offerLast();
 
 // Hooks for automated checks.
 (window as unknown as { sauce: unknown }).sauce = {
+  units, regroup, joinSelection, splitSelection, solids: view.solids,
   openBytes: (name: string, bytes: Uint8Array) => fromBytes(name, null, bytes).then(openFile),
   get level() { return level; },
   get selected() { return [...selected]; },

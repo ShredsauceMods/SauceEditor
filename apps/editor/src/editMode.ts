@@ -790,6 +790,10 @@ export class EditSession {
     this.validateSelection();
     this.redraw();
     this.ctx.changed();
+    this.countPieces();
+  }
+  /** Works out how many boxes the shape makes, once things are still. */
+  countPieces(): void {
     clearTimeout(this.piecesTimer);
     const run = () => {
       if (this.modal || this.mesh.frozen) { this.piecesTimer = window.setTimeout(run, 200); return; }

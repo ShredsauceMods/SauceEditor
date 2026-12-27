@@ -52,7 +52,6 @@ function check(name: string, pts: THREE.Vector3[], groundY = -Infinity, extra?: 
   }
   const gaps = surfaceGaps(pts, boxes, (n, c) => n.y < -0.9 && c.y <= groundY + 1e-6);
   expect(gaps.length, `${name} gaps`).toBe(0);
-  console.log(name, boxes.length, "boxes");
   return boxes;
 }
 
@@ -72,19 +71,26 @@ describe("decomposeCell", () => {
   });
   it("ramp on the ground", () => {
     const pts = [V(0, 0, 0), V(10, 0, 0), V(10, 4, 0), V(0, 0, 5), V(10, 0, 5), V(10, 4, 5)];
-    check("ramp", pts, 0);
+    expect(check("ramp", pts, 0).length).toBeLessThanOrEqual(4);
   });
   it("house (box + gable) in one cell", () => {
     const pts = [];
     for (const z of [0, 8]) pts.push(V(0, 0, z), V(10, 0, z), V(10, 4, z), V(5, 7, z), V(0, 4, z));
-    check("house", pts, 0);
+    expect(check("house", pts, 0).length).toBeLessThanOrEqual(3);
+  });
+  it("big block with a corner lifted a few centimeters", () => {
+    // Its top is two sides that are almost in line: a box flat in one isn't flat in the other.
+    const tops = [18.03033, 18.03033, 18.065092, 18.03033], turn = new THREE.Quaternion(0.503862, 0.13201, 0.474617, 0.709531).normalize();
+    const pts = [0, 1].flatMap((up) => [0, 25.668682].flatMap((x, i) => [0, 27.685399].map((z, k) => V(x, up ? tops[i * 2 + k]! : 0, z).applyQuaternion(turn))));
+    check("lifted corner", pts);
   });
   it("taper (frustum) uses a shell", () => {
     const pts = [V(0, 0, 0), V(6, 0, 0), V(6, 0, 6), V(0, 0, 6), V(1.5, 3, 1.5), V(4.5, 3, 1.5), V(4.5, 3, 4.5), V(1.5, 3, 4.5)];
-    check("taper", pts, 0);
+    expect(check("taper", pts, 0).length).toBeLessThanOrEqual(16);
+    expect(check("taper in the air", pts).length).toBeLessThanOrEqual(33); // (43 with strips and bands)
   });
   it("bridge between unlike faces", () => {
     const pts = [V(0, 2, 0), V(0, 4, 0), V(0, 4, 3), V(0, 2, 3), V(8, 0, -1), V(8, 5, -1), V(8, 5, 5), V(8, 0, 5)];
-    check("bridge", pts);
+    expect(check("bridge", pts).length).toBeLessThanOrEqual(29);
   });
 });

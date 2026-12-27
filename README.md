@@ -77,12 +77,14 @@ While moving, rotating or scaling with a key, press `X`, `Y` or `Z` to lock an a
 - **Bottom right:** what's selected, in tabs. Drag any number sideways to change it (`Shift` for small steps), or click it and type. Sums like `12*3` work.
 - **Axis balls:** drag them to turn the view, or click X, Y or Z to look along it. The buttons below zoom and move the view when you drag them.
 - **View style:** wireframe, plain gray or game colors, at the top right of the level.
+- **Reloading** the page brings your level back, with unsaved changes and the camera where it was. Undo steps start over.
 - Drag the gaps between panels to resize them. Double-click one to reset it.
 
 ## Features
 
 - **Objects:** click one in the list, then click in the level, or drag it in.
 - **Build:** makes kickers, quarter pipes and hills out of slabs.
+- **Shapes:** a block you reshape stays one piece: click, move, turn, stretch or cut it like any object. The level still holds boxes, which you can see in wireframe. **Object > Join into one shape** does the same for blocks you already have.
 - **Fans of slabs:** duplicate a slab, rotate the copy, then press **Repeat**. **Set pivot** picks a corner or edge to turn around.
 - **My parts:** select objects and use **Object > Save as part** to place them again in any level. Export and import parts as a file.
 - **Snap:** to a grid, to corners, or to the surface under the cursor. Hold `Ctrl` to turn it on or off while you move something.
