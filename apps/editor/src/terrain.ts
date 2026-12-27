@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { Level } from "@sauce/format";
 import { TERRAIN_HALF } from "./coords";
+import type { Shade } from "./settings";
 
 // Placeholder colors per terrain texture id until the real terrain textures are mapped.
 const LAYER_COLORS: Record<number, [number, number, number]> = {
@@ -84,6 +85,14 @@ export function buildTerrain(level: Level): THREE.Mesh {
   mesh.name = "terrain";
   mesh.receiveShadow = true;
   return mesh;
+}
+
+const plain = (color: number, wireframe: boolean) => new THREE.MeshStandardMaterial({ color, roughness: 0.95, metalness: 0, wireframe });
+const PLAIN: Partial<Record<Shade, THREE.Material>> = { solid: plain(0x5a5a5a, false), wire: plain(0x666666, true) };
+/** Draw the ground as in the game, in plain gray, or as lines. */
+export function shadeTerrain(mesh: THREE.Mesh, shade: Shade): void {
+  mesh.userData.own ??= mesh.material;
+  mesh.material = PLAIN[shade] ?? mesh.userData.own as THREE.Material;
 }
 
 /** World units per grid square drawn on the terrain. */

@@ -3,6 +3,7 @@ import type { Level, LevelObject } from "@sauce/format";
 import { getModel, type PrefabModel } from "./models";
 import { toThreePos, toThreeQuat } from "./coords";
 import { BOX_EDGES } from "./snapping";
+import type { Shade } from "./settings";
 
 interface Batch { model: PrefabModel; mesh: THREE.InstancedMesh; objects: number[] }
 
@@ -11,6 +12,15 @@ const _p = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _s = new THREE.Vector3();
 const _c = new THREE.Color();
+
+/** One gray material for every object (it ignores their own colors), for the plain and wireframe views. */
+function grayMaterial(color: number, wireframe: boolean): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color, roughness: 0.75, metalness: 0, side: THREE.DoubleSide, wireframe });
+  m.onBeforeCompile = (s) => { s.fragmentShader = s.fragmentShader.replace("#include <color_fragment>", ""); };
+  m.customProgramCacheKey = () => "gray";
+  return m;
+}
+const SOLID = grayMaterial(0xa0a0a0, false), WIRE = grayMaterial(0xe0e0e0, true);
 
 /** Draws all level objects, one InstancedMesh per prefab. */
 export class LevelView {
@@ -25,7 +35,7 @@ export class LevelView {
   /** Object ids temporarily not drawn (being reshaped in edit mode). */
   readonly suppressed = new Set<number>();
   private readonly gone = { has: (id: number) => this.hidden.has(id) || this.suppressed.has(id) };
-  private wire = false;
+  private shade: Shade = "game";
 
   constructor() {
     this.group.name = "objects";
@@ -64,7 +74,7 @@ export class LevelView {
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       mesh.computeBoundingSphere();
-      (model.material as THREE.MeshStandardMaterial).wireframe = this.wire;
+      mesh.material = this.materialFor(model);
       this.batches.set(prefab, batch);
       this.group.add(mesh);
     }
@@ -116,10 +126,11 @@ export class LevelView {
   isHidden(level: Level, i: number): boolean { return this.hidden.has(level.objects[i]?.id ?? NaN); }
   isLocked(level: Level, i: number): boolean { return this.locked.has(level.objects[i]?.id ?? NaN); }
 
-  setWireframe(on: boolean): void {
-    this.wire = on;
-    for (const b of this.batches.values()) (b.model.material as THREE.MeshStandardMaterial).wireframe = on;
+  setShade(shade: Shade): void {
+    this.shade = shade;
+    for (const b of this.batches.values()) b.mesh.material = this.materialFor(b.model);
   }
+  private materialFor(model: PrefabModel): THREE.Material { return this.shade === "solid" ? SOLID : this.shade === "wire" ? WIRE : model.material; }
 
   /** World-space oriented box corners of an object (for highlight and box select). */
   corners(level: Level, i: number): THREE.Vector3[] {

@@ -4,15 +4,14 @@ import {
   type Level, type LevelObject, type Vec3,
 } from "@sauce/format";
 import { CameraRig } from "./camera";
-import { buildTerrain } from "./terrain";
+import { buildTerrain, layerColor, shadeTerrain } from "./terrain";
 import { LevelView } from "./levelView";
 import { loadManifest, getManifest, displayName, iconUrl, isConcrete } from "./models";
 import { toThreePos, fromThreePos, toThreeQuat, fromThreeQuat, unityEuler, unityQuatFromEuler, threeAxis } from "./coords";
 import { History, clone, type TerrainSnap } from "./history";
 import { heightBrush, paintBrush, slopeTerrain, refreshTerrainMesh, type BrushShape, type HeightMode } from "./terrainTools";
-import { layerColor } from "./terrain";
 import { openDialog, saveBytes, sendToTestSlot, fromBytes, isTauri, type OpenedFile } from "./io";
-import { settings, saveSettings, DEFAULT_SETTINGS, type Tool } from "./settings";
+import { settings, type Shade, saveSettings, DEFAULT_SETTINGS, type Tool } from "./settings";
 import { ACTIONS, CAMERA_KEYS, comboOf, prettyCombo, defaultsFor, IS_MAC, type KeyAction } from "./keybinds";
 
 // On a Mac, every key name in the interface says ⌘/⌥ instead of Ctrl/Alt (Cmd does what Ctrl does)
@@ -36,7 +35,7 @@ if (IS_MAC) {
 import { Gizmo } from "./gizmo";
 import { PointSnapper, snapPointsOfBox, stepSnap } from "./snapping";
 import { Outliner } from "./outliner";
-import { ViewWidget } from "./viewWidget";
+import { ViewWidget, dragView } from "./viewWidget";
 import { EditSession, type EditCtx } from "./editMode";
 import { EditMesh } from "./geom/editMesh";
 import { objectBox, boxToObject, buildEditMesh, commitMesh, boxesTouch, boxCorners8, type CommitCtx } from "./geom/shapeIO";
@@ -45,6 +44,9 @@ import type { BoxOut } from "./geom/decompose";
 import { generate, profile, GEN_DEFAULTS, type GenKind, type GenParams } from "./geom/generators";
 import { icon, type IconName } from "./icons";
 import { renderActionBar, openMenu, openMenuFor, openPopover, closeMenu, closePopover, type Action, type Items } from "./ui";
+import { layout, saveLayout, setFull, type PropsTab } from "./layout";
+import { button, buttonRow, checkbox, dropdown, isDraggingNumber, line, note, numberField, section, stack, type NumberOptions } from "./fields";
+import { openFind, type Findable } from "./find";
 import { FEATURES } from "./features";
 import { fetchLevel, levelId, levelPage } from "./levelLink";
 import { openHelperSetup } from "./helper";
@@ -80,7 +82,8 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xa9c6e8);
 scene.fog = new THREE.Fog(0xa9c6e8, 900, 3200);
 const camera = new THREE.PerspectiveCamera(55, 1, 0.3, 8000);
-scene.add(new THREE.HemisphereLight(0xdfefff, 0x5b5f68, 1.1));
+const sky1 = new THREE.HemisphereLight(0xdfefff, 0x5b5f68, 1.1);
+scene.add(sky1);
 const sun = new THREE.DirectionalLight(0xfff4e6, 2.6);
 sun.position.set(-600, 700, 200);
 scene.add(sun);
@@ -106,7 +109,9 @@ const gizmo = new Gizmo(camera, canvas, scene);
 const hoverLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x3fa9ff, transparent: true, opacity: 0.95, depthTest: false }));
 hoverLines.renderOrder = 998;
 scene.add(hoverLines);
-const widget = new ViewWidget($("viewWidget"), (dir) => rig.viewFromDir(dir));
+const widget = new ViewWidget($("viewWidget"), (dir) => rig.viewFromDir(dir), (dx, dy) => rig.orbitBy(dx, dy));
+dragView($("viewZoom"), (dx, dy) => rig.zoomBy(dx, dy));
+dragView($("viewPan"), (dx, dy) => rig.panBy(dx, dy));
 
 let edit: EditSession | null = null; // (up here because resize() runs right away)
 function resize(): void {
@@ -115,6 +120,7 @@ function resize(): void {
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
   edit?.resize(w, h);
+  renderer.render(scene, camera); // resizing clears the picture, so draw it again before it shows
 }
 new ResizeObserver(resize).observe(viewportEl);
 resize();
@@ -145,7 +151,7 @@ let clipboard: LevelObject[] = [];
 const activeIndex = () => { let a = -1; for (const i of selected) a = i; return a; };
 const title = () => (file?.meta?.title as string | undefined) || file?.name?.replace(/\.(zip|bin)$/i, "") || "level";
 
-function markDirty(): void { dirty = true; refreshTop(); scheduleLevelPanel(); }
+function markDirty(): void { dirty = true; refreshTop(); if (layout.tab === "level") scheduleProps(); }
 
 // ---------- open / save / test ----------
 async function openFile(f: OpenedFile): Promise<void> {
@@ -157,17 +163,16 @@ async function openFile(f: OpenedFile): Promise<void> {
     status("Loading models…");
     if (terrain) { scene.remove(terrain); terrain.geometry.dispose(); }
     terrain = buildTerrain(lvl);
-    (terrain.material as THREE.MeshStandardMaterial).wireframe = settings.wireframe;
     scene.add(terrain);
+    applyShade();
     await view.rebuild(lvl);
-    view.setWireframe(settings.wireframe);
+    document.body.classList.remove("empty");
     const start = lvl.objects.find((o) => o.prefab === "Objects/PlayerStartPosition");
     const at = start ? toThreePos(start.position) : new THREE.Vector3(0, 400, -1000);
     rig.frame(at.clone().add(new THREE.Vector3(0, -10, 60)), 45);
     rig.orbitTo(1.12, Math.PI);
     afterSelection();
-    renderLevelPanel();
-    if (rtab === "terrain") renderTerrainPanel();
+    renderProps(); renderTerrainBar();
     status(`Opened ${f.name}: ${count(lvl.objects.length, "object")}`);
   } catch (e) {
     toast(`Couldn't open ${f.name}: ${(e as Error).message}`, 6000);
@@ -329,7 +334,8 @@ function testMenu(button: HTMLElement): void {
   openMenuFor(button, [from("start", "From the start", "Ctrl+T"), from("here", "From here", "Ctrl+Shift+T"), from("feature", "Before the selected feature")]);
 }
 function syncTestButton(): void {
-  $("btnTest").textContent = TEST_LABEL[settings.testFrom];
+  $("btnTest").innerHTML = icon("play", 12);
+  $("btnTest").append(TEST_LABEL[settings.testFrom]);
 }
 
 viewportEl.addEventListener("dragover", (e) => { e.preventDefault(); $("dropHint").hidden = false; });
@@ -405,6 +411,15 @@ function afterSelection(): void {
   drawPivotMarker();
 }
 
+// Shape editing: Alt+drag orbits as always, but Alt+click without moving picks the whole edge loop.
+let altClick: PointerEvent | null = null;
+canvas.addEventListener("pointerdown", (e) => { altClick = e.altKey && e.button === 0 && edit?.selMode === "edge" && edit.tool === "select" && !edit.modal ? e : null; });
+window.addEventListener("pointerup", (e) => {
+  const down = altClick;
+  altClick = null;
+  if (down && edit && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 4) edit.pointerDown(down);
+});
+
 let boxStart: THREE.Vector2 | null = null;
 const boxEl = document.createElement("div");
 boxEl.style.cssText = "position:fixed;border:1px dashed #ffb347;background:rgba(255,179,71,.08);pointer-events:none;display:none;z-index:5";
@@ -412,7 +427,7 @@ document.body.appendChild(boxEl);
 
 canvas.addEventListener("pointerdown", (e) => {
   if (!level || e.button !== 0 || rig.busy) return;
-  if (e.altKey && !(edit && edit.selMode === "edge")) return; // Alt+left orbits (except Alt+click = edge loop)
+  if (e.altKey) return; // Alt+left orbits
   if (modal) { confirmModal(); return; }
   if (gizmo.busy) return;
   if (edit) { edit.pointerDown(e); return; }
@@ -422,7 +437,7 @@ canvas.addEventListener("pointerdown", (e) => {
 window.addEventListener("pointermove", (e) => {
   if (modal) { updateModal(e); return; }
   if (edit) { if (e.target === canvas || edit.modal) edit.pointerMove(e); return; }
-  if (!boxStart) { if (e.target === canvas && rtab !== "terrain") scheduleHover(e); else setHover(null); return; }
+  if (!boxStart) { if (e.target === canvas && !terrainMode) scheduleHover(e); else setHover(null); return; }
   const x = Math.min(boxStart.x, e.clientX), y = Math.min(boxStart.y, e.clientY);
   const w = Math.abs(e.clientX - boxStart.x), h = Math.abs(e.clientY - boxStart.y);
   if (w + h > 6) Object.assign(boxEl.style, { display: "block", left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
@@ -457,6 +472,7 @@ window.addEventListener("pointerup", (e) => {
 
 // ---------- placing new objects ----------
 function armPrefab(prefab: string | null): void {
+  if (prefab) leaveTerrain();
   armedPrefab = prefab;
   document.querySelectorAll(".pitem").forEach((el) => el.classList.toggle("armed", (el as HTMLElement).dataset.prefab === prefab));
   canvas.style.cursor = prefab ? "crosshair" : "";
@@ -629,10 +645,10 @@ function rememberXform(x: Xform): void {
   lastXform = { T, ratio };
 }
 /** Copy the selection n times, each copy moved/rotated/scaled like the last transform. */
-function repeatLast(n = 1): void {
+/** Copies the selection n times, each moved (and turned, and scaled) like the last change. */
+function repeatLast(n = 1, L = lastXform): void {
   if (!level || !selected.size) return;
-  if (!lastXform) { status("Duplicate something and move the copy first."); return; }
-  const L = lastXform;
+  if (!L) { status("Duplicate something and move the copy first."); return; }
   history.push(`Repeat ×${n}`, level.objects);
   const ids = new Set(level.objects.map((o) => o.id));
   let cur = [...selected].sort((a, b) => a - b).map((i) => level!.objects[i]!);
@@ -716,7 +732,7 @@ function placeGizmo(): void {
     gizmo.place(f.pivot, settings.orientation === "local" || tool === "scale" ? edit.frameQuat() : new THREE.Quaternion());
     return;
   }
-  if (!level || !selected.size || modal) { gizmo.place(null, new THREE.Quaternion()); return; }
+  if (!level || !selected.size || modal || terrainMode) { gizmo.place(null, new THREE.Quaternion()); return; }
   const pivot = new THREE.Vector3();
   for (const i of selected) pivot.add(toThreePos(level.objects[i]!.position));
   pivot.multiplyScalar(1 / selected.size);
@@ -1119,11 +1135,23 @@ function setTool(t: Tool): void {
   }
   syncToolbar(); placeGizmo(); refreshActions();
 }
-function toggleWire(): void {
-  settings.wireframe = !settings.wireframe; saveSettings();
-  view.setWireframe(settings.wireframe);
-  if (terrain) (terrain.material as THREE.MeshStandardMaterial).wireframe = settings.wireframe;
-  syncToolbar();
+function setShade(shade: Shade): void {
+  if (shade !== "wire") plainShade = shade;
+  settings.shade = shade; saveSettings();
+  applyShade(); syncToolbar();
+}
+let plainShade: Shade = settings.shade === "wire" ? "game" : settings.shade;
+function toggleWire(): void { setShade(settings.shade === "wire" ? plainShade : "wire"); }
+/** Colors and lights for the chosen view style. */
+function applyShade(): void {
+  const game = settings.shade === "game", sky = game ? 0xa9c6e8 : 0x3d3d3d;
+  (scene.background as THREE.Color).set(sky);
+  const fog = scene.fog as THREE.Fog;
+  fog.color.set(sky); fog.near = game ? 900 : 500; fog.far = game ? 3200 : 2600;
+  sky1.color.set(game ? 0xdfefff : 0xffffff); sky1.groundColor.set(game ? 0x5b5f68 : 0x9c9c9c); sky1.intensity = game ? 1.1 : 2.1;
+  sun.color.set(game ? 0xfff4e6 : 0xffffff); sun.intensity = game ? 2.6 : 1.5;
+  view.setShade(settings.shade);
+  if (terrain) shadeTerrain(terrain, settings.shade);
 }
 function toggleSnap(): void { settings.snap.enabled = !settings.snap.enabled; saveSettings(); syncToolbar(); applyGizmoSnap(); }
 
@@ -1149,6 +1177,7 @@ window.addEventListener("keydown", (e) => {
   if (ctrl && k === "KeyT") { e.preventDefault(); doTest(e.shiftKey ? "here" : "start"); return; }
   if (ctrl && k === "KeyZ") { e.preventDefault(); undo(e.shiftKey); return; }
   if (ctrl && k === "KeyY") { e.preventDefault(); undo(true); return; }
+  if (k === "F3") { e.preventDefault(); findAnything(); return; }
   if (!level) return;
 
   if (modal) {
@@ -1171,6 +1200,7 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (gizmo.dragging) return;
+  if (k === "Space" && e.shiftKey && !edit?.modal) { e.preventDefault(); toggleFull(); return; }
 
   if (edit) {
     if (edit.modal) { e.preventDefault(); edit.key(k, e.key); placeGizmo(); refreshActions(); return; }
@@ -1215,8 +1245,9 @@ window.addEventListener("keydown", (e) => {
   if (ctrl && k === "KeyD") { e.preventDefault(); return duplicate(false); }
   if (ctrl && k === "KeyI") { e.preventDefault(); return invertSelection(); }
   if (ctrl && k === "KeyA") { e.preventDefault(); return selectAll(); }
-  if (k === "Escape") { if (armedPrefab) armPrefab(null); else setSelection([]); return; }
+  if (k === "Escape") { if (terrainMode) setMode("object"); else if (armedPrefab) armPrefab(null); else setSelection([]); return; }
   if (k === "Delete") return deleteSelection();
+  if (k === "KeyA" && e.shiftKey) { e.preventDefault(); return openMenu(lastMouse.x, lastMouse.y, menus.add!()); }
   if (k === "End") return dropToGround();
   if (k === "KeyH" && e.altKey) { e.preventDefault(); return unhideAll(); }
   if (k === "KeyH" && e.shiftKey) return isolate();
@@ -1248,29 +1279,9 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// ---------- properties panel ----------
+// ---------- properties ----------
 let propsPending = 0;
 function scheduleProps(): void { cancelAnimationFrame(propsPending); propsPending = requestAnimationFrame(renderProps); }
-
-function numInput(value: number | null, cls: string, onChange: (v: number) => void): HTMLInputElement {
-  const el = document.createElement("input");
-  el.type = "number"; el.step = "any"; el.className = cls;
-  if (value === null) { el.placeholder = "mixed"; el.value = ""; }
-  else el.value = String(Math.round(value * 1000) / 1000);
-  el.addEventListener("change", () => { const v = parseFloat(el.value); if (Number.isFinite(v)) onChange(v); });
-  el.addEventListener("keydown", (e) => { if (e.key === "Enter") el.blur(); });
-  return el;
-}
-function row(label: string, ...inputs: HTMLElement[]): HTMLDivElement {
-  const r = document.createElement("div");
-  r.className = inputs.length === 1 ? "row two" : "row";
-  const l = document.createElement("label"); l.textContent = label;
-  r.append(l, ...inputs);
-  return r;
-}
-function button(text: string, onClick: () => void, title = ""): HTMLButtonElement {
-  const b = document.createElement("button"); b.textContent = text; b.onclick = onClick; if (title) b.title = title; return b;
-}
 function editSelected(label: string, fn: (o: LevelObject) => void): void {
   if (!level) return;
   history.push(label, level.objects);
@@ -1285,87 +1296,123 @@ const toHex = (c: [number, number, number]) => "#" + c.map((v) => Math.round(Mat
 const fromHex = (h: string): [number, number, number] => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) as [number, number, number];
 const same = (vals: number[]) => (vals.every((v) => Math.abs(v - vals[0]!) < 1e-4) ? vals[0]! : null);
 
-function renderProps(): void {
-  const body = $("propsBody");
-  if (document.activeElement && body.contains(document.activeElement)) return; // don't fight the user's typing
-  body.textContent = "";
-  body.classList.toggle("muted", !selected.size && !edit);
-  if (edit) { renderEditProps(body); return; }
-  if (!level || !selected.size) { body.textContent = "Nothing selected"; return; }
-  const idx = [...selected];
-  const objs = idx.map((i) => level!.objects[i]!);
-  const first = level.objects[activeIndex()]!;
+const TABS: [PropsTab, string, IconName][] = [["tool", "Tool", "tool"], ["level", "Level", "level"], ["object", "Object", "object"], ["arrange", "Arrange", "arrange"], ["surface", "Surface", "surface"]];
+function setTab(t: PropsTab): void { layout.tab = t; saveLayout(); renderProps(); $("propsBody").scrollTop = 0; }
+for (const [id, name, ic] of TABS) {
+  const b = document.createElement("button");
+  b.type = "button"; b.innerHTML = icon(ic, 15); b.title = name; b.dataset.tab = id;
+  b.setAttribute("role", "tab"); b.setAttribute("aria-label", name);
+  b.onclick = () => setTab(id);
+  $("ptabs").append(b);
+}
+$("propsBody").addEventListener("focusout", scheduleProps);
 
-  const name = document.createElement("div");
-  name.className = "pname";
-  const types = new Set(objs.map((o) => o.prefab));
-  name.textContent = idx.length === 1 ? displayName(first.prefab) : `${count(idx.length, "object")}${types.size === 1 ? ` · ${displayName(first.prefab)}` : ""}`;
-  body.append(name);
-  if (idx.length === 1 && view.isPlaceholder(first.prefab)) {
-    const w = document.createElement("div"); w.className = "warn"; w.textContent = "No model for this yet. Shown as a box.";
-    body.append(w);
-  }
-
-  const axes = ["ax-x", "ax-y", "ax-z"];
-  // Position / rotation / scale; with several objects, a typed value applies to all and blanks mean "mixed".
-  body.append(row("Position", ...[0, 1, 2].map((k) => numInput(same(objs.map((o) => o.position[k]!)), axes[k]!, (v) => editSelected("Move", (x) => { x.position[k] = v; })))));
-  const euls = objs.map((o) => unityEuler(o.rotation));
-  body.append(row("Rotation", ...[0, 1, 2].map((k) => numInput(same(euls.map((e) => e[k]!)), axes[k]!, (v) => editSelected("Rotate", (x) => {
-    const e2 = unityEuler(x.rotation); e2[k] = v; x.rotation = unityQuatFromEuler(e2);
-  })))));
-  body.append(row("Scale", ...[0, 1, 2].map((k) => numInput(same(objs.map((o) => o.scale[k]!)), axes[k]!, (v) => editSelected("Scale", (x) => { x.scale[k] = v; })))));
-
-  const colorIn = document.createElement("input");
-  colorIn.type = "color";
-  colorIn.value = first.color ? toHex(first.color) : "#ffffff";
-  colorIn.addEventListener("change", () => editSelected("Color", (x) => { x.color = fromHex(colorIn.value); }));
-  const tint = document.createElement("select");
-  tint.innerHTML = `<option value="on">Tinted</option><option value="off">No tint</option>`;
-  tint.value = first.color ? "on" : "off";
-  tint.addEventListener("change", () => editSelected("Color", (x) => { x.color = tint.value === "on" ? (x.color ?? [1, 1, 1]) : null; }));
-  const pair = document.createElement("div"); pair.className = "pair"; pair.append(colorIn, tint);
-  body.append(row("Color", pair));
-
-  if (objs.every((o) => isConcrete(o.prefab))) {
-    const sel = document.createElement("select");
-    for (const [v, n] of Object.entries(CONCRETE_TYPES)) if (v !== "0") sel.add(new Option(n, v));
-    sel.value = String(first.concreteType || 1);
-    sel.addEventListener("change", () => editSelected("Concrete type", (x) => { x.concreteType = Number(sel.value); }));
-    body.append(row("Type", sel));
-  }
-
-  const r1 = document.createElement("div"); r1.className = "btnrow";
-  r1.append(
-    button("Duplicate", () => duplicate(false), "Ctrl+D"), button("Delete", deleteSelection, "Del"),
-    button("Hide", hideSelected, "H"), button("Lock", lockSelected),
-  );
-  body.append(r1);
-
-  if (idx.length >= 2) {
-    const lab = document.createElement("div"); lab.className = "sublabel"; lab.textContent = "Align";
-    body.append(lab);
-    for (const a of [0, 1, 2]) {
-      const n = "XYZ"[a]!, r = document.createElement("div"); r.className = "alignrow";
-      r.append(n, button("Min", () => align(a, "min")), button("Center", () => align(a, "center")), button("Max", () => align(a, "max")));
-      if (idx.length >= 3) r.append(button("Spread", () => distribute(a), `Space evenly along ${n}`));
-      body.append(r);
-    }
-  }
+/** "1x1x1 concrete block", or "8 objects". */
+function selectionName(): string {
+  if (!level || !selected.size) return "";
+  if (selected.size > 1) return count(selected.size, "object");
+  return displayName(level.objects[activeIndex()]!.prefab);
 }
 
-/** Edit mode: color and type of the parts you have selected (or all parts when nothing is). */
-function renderEditProps(body: HTMLElement): void {
-  if (!edit) return;
-  const ed = edit;
+function renderProps(): void {
+  const body = $("propsBody"), focus = document.activeElement;
+  if (isDraggingNumber() || (focus instanceof HTMLInputElement && body.contains(focus) && focus.type === "text")) return; // don't fight the user's typing
+  for (const b of $("ptabs").querySelectorAll<HTMLElement>("button")) { const on = b.dataset.tab === layout.tab; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); }
+  const tab = layout.tab, top = body.scrollTop;
+  const needsSelection = tab === "object" || tab === "arrange" || tab === "surface";
+  $("propsTitle").textContent = tab === "tool" ? (terrainMode ? "Terrain" : edit ? "Shape editing" : "Tool") : tab === "level" ? (level ? title() : "Level") : edit ? `Editing ${count(edit.mesh.cells.length, "part")}` : selectionName() || TABS.find((t) => t[0] === tab)![1];
+  body.replaceChildren(...(!level && tab !== "tool" ? [note("No level open")]
+    : tab === "tool" ? toolPanels() : tab === "level" ? levelPanels()
+    : needsSelection && !edit && !selected.size ? [note("Select an object to change it here.")]
+    : edit ? editPanels(tab) : tab === "object" ? objectPanels() : tab === "arrange" ? arrangePanels() : surfacePanels()));
+  body.scrollTop = top;
+}
+
+/** The settings of a number that changes the selected objects: one undo step per drag, starting from where they were. */
+function forSelection(label: string, fn: (o: LevelObject, v: number) => void): Pick<NumberOptions, "set" | "begin" | "drag" | "end"> {
+  let before: [number, LevelObject][] = [];
+  return {
+    set: (v) => editSelected(label, (o) => fn(o, v)),
+    begin: () => { if (!level) return; history.push(label, level.objects); before = [...selected].map((i) => [i, clone([level!.objects[i]!])[0]!]); },
+    drag: (v) => {
+      if (!level) return;
+      for (const [i, o] of before) { const c = clone([o])[0]!; fn(c, v); level.objects[i] = c; }
+      view.update(level, selected); view.showSelection(level, selected); placeGizmo();
+    },
+    end: () => { markDirty(); renderProps(); },
+  };
+}
+const AXES = ["X", "Y", "Z"];
+function objectPanels(): HTMLElement[] {
+  const objs = [...selected].map((i) => level!.objects[i]!), first = level!.objects[activeIndex()]!;
+  const euls = objs.map((o) => unityEuler(o.rotation));
+  /** Three rows, X to Z. With several objects, a typed value applies to all and blanks mean "mixed". */
+  const axes = (name: string, label: string, step: number, get: (n: number) => number | null, put: (o: LevelObject, k: number, v: number) => void) => {
+    const g = document.createElement("div"); g.className = "axes";
+    AXES.forEach((a, k) => g.append(line(k ? a : `${name} ${a}`, numberField({ name: `${name} ${a}`, value: get(k), step, ...forSelection(label, (o, v) => put(o, k, v)) }))));
+    return g;
+  };
+  return [
+    ...(selected.size === 1 && view.isPlaceholder(first.prefab) ? [note("No model for this yet. Shown as a box.", "warn")] : []),
+    section("Transform",
+      axes("Position", "Move", 0.05, (k) => same(objs.map((o) => o.position[k]!)), (o, k, v) => { o.position[k] = v; }),
+      axes("Rotation", "Rotate", 0.5, (k) => same(euls.map((e) => e[k]!)), (o, k, v) => { const e = unityEuler(o.rotation); e[k] = v; o.rotation = unityQuatFromEuler(e); }),
+      axes("Scale", "Scale", 0.01, (k) => same(objs.map((o) => o.scale[k]!)), (o, k, v) => { o.scale[k] = v; })),
+    section("Quick actions",
+      buttonRow(button("Duplicate", () => duplicate(false), keyFor("dup")), button("Delete", deleteSelection, keyFor("del"))),
+      buttonRow(button("Drop to ground", dropToGround, "End"), button("Reset rotation", resetRotation)),
+      buttonRow(button("Set pivot", startPivotPick, "Pick a point to rotate and scale around"), ...(selected.size >= 2 ? [button("Subtract", subtractSelection, "Cut the last selected object out of the others")] : [])),
+      ...(objs.some((o) => isBox(o.prefab)) ? [buttonRow(button("Edit shape", enterEdit, "Tab"))] : [])),
+    section("Visibility",
+      buttonRow(button("Hide", hideSelected, "H"), button("Lock", lockSelected, "Unlock it in the list above")),
+      buttonRow(button("Show only this", isolate, "Shift+H"), button("Show all", unhideAll, "Alt+H"))),
+  ];
+}
+const repeat = { count: 5, offset: [2, 0, 0] };
+function arrangePanels(): HTMLElement[] {
+  const three = (row: (axis: number) => HTMLElement) => [0, 1, 2].map(row);
+  const go = (L = lastXform) => repeatLast(repeat.count, L);
+  return [
+    section("Repeat",
+      line("Copies", numberField({ name: "Copies", value: repeat.count, min: 1, max: 500, step: 0.1, set: (v) => { repeat.count = Math.round(v); } })),
+      line("Offset", stack(...three((k) => numberField({ label: AXES[k]!, name: `Offset ${AXES[k]}`, value: repeat.offset[k]!, set: (v) => { repeat.offset[k] = v; } })))),
+      buttonRow(button("Repeat", () => go({ T: new THREE.Matrix4().setPosition(toThreePos(repeat.offset as [number, number, number])), ratio: new THREE.Vector3(1, 1, 1) }), "Copies in a row, each moved by the offset"),
+        ...(lastXform ? [button("Repeat last change", () => go(), "Each copy moves and turns like your last change (Shift+R)")] : []))),
+    section("Mirror",
+      line("Copy across", buttonRow(...three((k) => button(AXES[k]!, () => mirrorSelection(k, true), `A mirrored copy on the +${AXES[k]} side`)))),
+      line("Flip", buttonRow(...three((k) => button(AXES[k]!, () => mirrorSelection(k, false)))))),
+    section("Align", ...(selected.size < 2 ? [note("Select two or more objects.")] : three((k) => line(AXES[k]!, buttonRow(
+      button("Min", () => align(k, "min")), button("Mid", () => align(k, "center")), button("Max", () => align(k, "max")),
+      ...(selected.size >= 3 ? [button("Spread", () => distribute(k), `Space evenly along ${AXES[k]}`)] : [])))))),
+  ];
+}
+function colorInput(color: [number, number, number] | null, set: (c: [number, number, number]) => void): HTMLInputElement {
+  const c = document.createElement("input");
+  c.type = "color"; c.value = color ? toHex(color) : "#ffffff"; c.setAttribute("aria-label", "Color");
+  c.addEventListener("change", () => set(fromHex(c.value)));
+  return c;
+}
+const concreteTypes = Object.entries(CONCRETE_TYPES).filter(([v]) => v !== "0");
+function surfacePanels(): HTMLElement[] {
+  const objs = [...selected].map((i) => level!.objects[i]!), first = level!.objects[activeIndex()]!;
+  return [
+    section("Color",
+      line("Color", colorInput(first.color, (c) => editSelected("Color", (o) => { o.color = c; }))),
+      line("", checkbox("Tint the material", !!first.color, (on) => editSelected("Color", (o) => { o.color = on ? (o.color ?? [1, 1, 1]) : null; })))),
+    ...(objs.every((o) => isConcrete(o.prefab)) ? [section("Ride surface",
+      line("Type", dropdown(concreteTypes, String(first.concreteType || 1), (v) => editSelected("Concrete type", (o) => { o.concreteType = Number(v); }), "Type")))] : []),
+    section("Part", buttonRow(button("Save as part", saveAsPart, "Reuse it in any level"))),
+  ];
+}
+
+/** Shape editing: color and type of the parts you have selected (or all parts when nothing is). */
+function editPanels(tab: PropsTab): HTMLElement[] {
+  const ed = edit!;
   const cells = new Set<number>();
   if (ed.selMode === "face") for (const k of ed.selFaces) { const f = ed.mesh.face(k); if (f) cells.add(f.cell); }
   else for (const k of ed.selEdges) { const e = ed.mesh.edge(k); if (e) ed.mesh.cellsWith([e.a, e.b]).forEach((c) => cells.add(c)); }
+  if (tab !== "surface") return [note(cells.size ? `${count(cells.size, "part")} selected` : "Nothing selected"), section("Finish", buttonRow(button("Cancel", () => exitEdit(false), "Discard changes"), button("Done", () => exitEdit(true), "Tab")))];
   const target = cells.size ? [...cells] : ed.mesh.cells.map((_, i) => i);
-  const name = document.createElement("div"); name.className = "pname";
-  name.textContent = `Editing ${count(ed.mesh.cells.length, "part")}`;
-  const sub = document.createElement("div"); sub.className = "muted";
-  sub.textContent = cells.size ? `${count(cells.size, "part")} selected` : "Changes apply to all parts";
-  body.append(name, sub);
   const first = ed.mesh.cells[target[0]!]!.style;
   const restyle = (fn: (st: typeof first) => void) => {
     for (const ci of target) { const c = ed.mesh.cells[ci]!; c.style = { ...c.style }; fn(c.style); c.dirty = true; }
@@ -1373,67 +1420,80 @@ function renderEditProps(body: HTMLElement): void {
     ed.redraw();
     renderProps();
   };
-  const colorIn = document.createElement("input");
-  colorIn.type = "color";
-  colorIn.value = first.color ? toHex(first.color) : "#ffffff";
-  colorIn.addEventListener("change", () => restyle((st) => { st.color = fromHex(colorIn.value); }));
-  body.append(row("Color", colorIn));
-  if (isConcrete(first.prefab)) {
-    const sel = document.createElement("select");
-    for (const [v, n] of Object.entries(CONCRETE_TYPES)) if (v !== "0") sel.add(new Option(n, v));
-    sel.value = String(first.concreteType || 1);
-    sel.addEventListener("change", () => restyle((st) => { st.concreteType = Number(sel.value); }));
-    body.append(row("Type", sel));
-  }
-  body.append(row("Precision", numInput(settings.precision, "", (v) => { if (v >= 0.005) { settings.precision = v; saveSettings(); } })));
-  const tip = document.createElement("div"); tip.className = "tip";
-  tip.textContent = "Slanted parts use several blocks. Raise Precision for fewer blocks, lower it for sharper corners.";
-  body.append(tip);
+  return [
+    note(cells.size ? `${count(cells.size, "part")} selected` : "Changes apply to all parts"),
+    section("Color", line("Color", colorInput(first.color, (c) => restyle((st) => { st.color = c; })))),
+    ...(isConcrete(first.prefab) ? [section("Ride surface", line("Type", dropdown(concreteTypes, String(first.concreteType || 1), (v) => restyle((st) => { st.concreteType = Number(v); }), "Type")))] : []),
+  ];
 }
 
-// ---------- level panel / top bar ----------
-let levelPanelTimer = 0;
-function scheduleLevelPanel(): void { clearTimeout(levelPanelTimer); levelPanelTimer = window.setTimeout(renderLevelPanel, 300); }
-function renderLevelPanel(): void {
-  const body = $("levelBody");
-  if (!level) { body.textContent = "No level open"; return; }
-  body.classList.remove("muted");
-  const bytes = writeLevel(level).length;
-  const issues = validateLevel(level);
-  const errs = issues.filter((i) => i.severity === "error").length;
-  const missing = new Set(level.objects.map((o) => o.prefab).filter((p) => view.isPlaceholder(p)));
-  body.innerHTML = "";
-  const add = (html: string, cls = "") => { const d = document.createElement("div"); d.innerHTML = html; if (cls) d.className = cls; body.append(d); };
+function snapFields(): HTMLElement[] {
+  const sn = settings.snap, done = () => { saveSettings(); applyGizmoSnap(); syncToolbar(); };
+  const step = (label: string, get: number, max: number, set: (v: number) => void) => numberField({ label, name: `${label} step`, value: get, min: 0, max, step: label === "Rotate" ? 0.5 : 0.01, set: (v) => { set(v); done(); } });
+  return [
+    checkbox("Snap while moving", sn.enabled, (v) => { if (v !== sn.enabled) toggleSnap(); }),
+    line("Snap to", dropdown(SNAP_MODES, sn.mode, (v) => { sn.mode = v as typeof sn.mode; done(); scheduleProps(); }, "Snap to")),
+    line("Steps", stack(step("Move", sn.move, 1000, (v) => { sn.move = v; }), step("Rotate", sn.rotate, 180, (v) => { sn.rotate = v; }), step("Scale", sn.scale, 100, (v) => { sn.scale = v; }))),
+    checkbox("Tilt to the surface", sn.alignToSurface, (v) => { sn.alignToSurface = v; saveSettings(); }),
+  ];
+}
+function toolPanels(): HTMLElement[] {
+  if (terrainMode) return [...terrainPanels(), section("Keys", keysList())];
+  return [
+    section("Snapping", ...snapFields()),
+    section("Axes and pivot",
+      line("Axes", dropdown([["local", "Object"], ["global", "World"]], settings.orientation, (v) => setAxes(v as typeof settings.orientation), "Axes")),
+      line("Pivot", dropdown(PIVOTS, settings.pivot, (v) => setPivot(v as typeof settings.pivot), "Pivot"))),
+    section("Shape editing",
+      line("Precision", numberField({ name: "Precision", value: settings.precision, min: 0.005, max: 10, step: 0.005, set: (v) => { settings.precision = v; saveSettings(); } })),
+      line("Starts with", dropdown([["face", "Faces"], ["edge", "Edges"]], settings.selMode, (v) => { if (edit) setSelMode(v as "edge" | "face"); else { settings.selMode = v as "edge" | "face"; saveSettings(); } }, "Starts with")),
+      note("Slanted parts use several blocks. Raise Precision for fewer blocks, lower it for sharper corners.")),
+    section("Keys", keysList()),
+  ];
+}
+
+// ---------- level details / top bar ----------
+function levelPanels(): HTMLElement[] {
+  const lv = level!, issues = validateLevel(lv).filter((i) => i.severity === "error");
+  const missing = new Set(lv.objects.map((o) => o.prefab).filter((p) => view.isPlaceholder(p)));
   const by = file?.meta?.createdBy as string | undefined, id = file?.meta?.urlid as string | undefined;
-  add(`<b>${escapeHtml(title())}</b>${by ? ` by ${escapeHtml(by)}` : ""}`);
+  const link = document.createElement("a");
   // (the desktop window can't open web pages, so it shows the address instead)
-  if (id && levelId(id)) add(isTauri ? `shredsauce.com/level/${id}` : `<a href="${levelPage(id)}" target="_blank" rel="noopener">Open on shredsauce.com</a>`, "muted");
-  const fact = (what: string, value: string) => add(`<span>${what}</span><span>${value}</span>`, "field-row");
-  fact("Objects", level.objects.length.toLocaleString());
-  if (view.hidden.size) fact("Hidden", String(view.hidden.size));
-  fact("Size", `${(bytes / 1048576).toFixed(1)} MB`);
-  fact("Terrain", `${level.heightmap.width} × ${level.heightmap.height}`);
-  fact("Paint layers", String(level.paint.layerIds.length));
-  if (errs) add(`${count(errs, "problem")}: ${escapeHtml(issues.find((i) => i.severity === "error")!.message)}`, "tip warn");
-  if (missing.size) add(`Shown as boxes, no model yet: ${[...new Set([...missing].map((p) => escapeHtml(displayName(p))))].join(", ")}`, "tip");
-  const br = document.createElement("div"); br.className = "btnrow";
-  br.append(button("Save", () => doSave(false)), button("Save as", () => doSave(true)));
-  body.append(br);
-  add("To test: choose a test level in the helper extension once, click Test in game, then reopen that level in the game.", "tip");
+  if (id && levelId(id)) { if (isTauri) link.textContent = `shredsauce.com/level/${id}`; else Object.assign(link, { href: levelPage(id), target: "_blank", rel: "noopener", textContent: "shredsauce.com" }); }
+  return [
+    section("Details",
+      by ? line("Made by", by) : null, link.textContent ? line("Page", link) : null,
+      line("Objects", lv.objects.length.toLocaleString()), view.hidden.size ? line("Hidden", String(view.hidden.size)) : null,
+      line("Size", `${(writeLevel(lv).length / 1048576).toFixed(1)} MB`), line("Terrain", `${lv.heightmap.width} × ${lv.heightmap.height}`), line("Paint layers", String(lv.paint.layerIds.length)),
+      line("Problems", issues.length ? String(issues.length) : "None found"),
+      issues.length ? note(issues[0]!.message, "warn") : null,
+      missing.size ? note(`Shown as boxes, no model yet: ${[...new Set([...missing].map(displayName))].join(", ")}`) : null,
+      buttonRow(button("Save", () => doSave(false), "Ctrl+S"), button("Save as", () => doSave(true), "Ctrl+Shift+S"))),
+    section("Test in game",
+      line("Start from", dropdown([["start", "Level start"], ["here", "Middle of the view"], ["feature", "Before the selection"]], settings.testFrom, (v) => { settings.testFrom = v as TestFrom; saveSettings(); syncTestButton(); }, "Start from")),
+      line("Run-up", numberField({ name: "Run-up", value: settings.runUp, min: 1, max: 1000, step: 0.25, set: (v) => { settings.runUp = v; saveSettings(); } })),
+      note("Choose a test level in the helper extension once. After Test in game, open that level in the game again.")),
+  ];
 }
 const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
+/** What you're working on, in the corner of the view. */
+function refreshLabel(): void {
+  $("viewLabel").textContent = !level ? "" : terrainMode ? "Terrain" : edit ? `Editing ${count(edit.mesh.cells.length, "part")}` : selectionName();
+}
 function refreshTop(): void {
-  $("fileName").textContent = level ? `${title()}${dirty ? "*" : ""}` : "";
-  $("stats").textContent = level ? `${selected.size ? `${selected.size} selected · ` : ""}${count(level.objects.length, "object")}` : "";
-  for (const id of ["btnSave", "btnTest", "btnTestMenu"]) ($(id) as HTMLButtonElement).disabled = !level;
+  refreshLabel();
+  $("fileName").textContent = level ? `${title()}${dirty ? "*" : ""}` : "No level open";
+  $("stats").textContent = level ? (selected.size ? `${selected.size.toLocaleString()} of ${count(level.objects.length, "object")} selected` : count(level.objects.length, "object")) : "";
+  for (const id of ["btnTest", "btnTestMenu"]) ($(id) as HTMLButtonElement).disabled = !level;
   ($("btnUndo") as HTMLButtonElement).disabled = !history.canUndo;
   ($("btnRedo") as HTMLButtonElement).disabled = !history.canRedo;
   document.title = level ? `${title()}${dirty ? "*" : ""} - Sauce Editor` : "Sauce Editor";
 }
 
 // ---------- keys help ----------
-function renderKeys(): void {
+/** The mouse and keyboard basics for the chosen layout, for the Tool tab. */
+function keysList(): HTMLElement {
   const k = (keys: string) => keys.split(" ").map((c) => c.split("+").map((p) => `<kbd>${p}</kbd>`).join("+")).join(" ");
   type Line = [what: string, keys: string];
   const layouts: Record<string, Line[]> = {
@@ -1454,102 +1514,163 @@ function renderKeys(): void {
     ["Edges / faces", k("2 3")], ["Add to selection", "Shift+click"], ["Edge loop", "Alt+click"], ["Move", k("G")], ["Slide edge", k("G G")],
     ["Extrude", k(keyFor("extrude"))], ["Taper", k(keyFor("taper"))], ["Inset", k("I")], ["Bevel", k("Ctrl+B")], ["Bridge 2 faces", k("F")], ["Loop cut", k("Ctrl+R")], ["Delete part", k("X")], ["Done", k("Tab")],
   ];
+  const el = document.createElement("div"); el.className = "keys";
   const custom = Object.keys(settings.keys).length;
-  const note = custom ? `<div>${count(custom, "custom shortcut")} in Settings</div>` : "";
-  document.querySelector(".keys")!.innerHTML = note + (edit ? editLines : layouts[settings.keymap]!).map(([what, keys]) => `<div>${what}<span>${keys}</span></div>`).join("");
+  el.innerHTML = (custom ? `<div>${count(custom, "shortcut")} changed in Preferences</div>` : "") + (edit ? editLines : layouts[settings.keymap]!).map(([what, keys]) => `<div>${what}<span>${keys}</span></div>`).join("");
+  return el;
 }
+function renderKeys(): void { if (layout.tab === "tool") scheduleProps(); }
 
-// ---------- toolbar & settings ----------
+// ---------- modes, view bar ----------
+type Mode = "object" | "edit" | "terrain";
+const MODES: [Mode, string][] = [["object", "Object mode"], ["edit", "Edit shape"], ["terrain", "Terrain"]];
+const SNAP_MODES = [["grid", "Grid"], ["points", "Corners"], ["surface", "Surface"]] as const;
+const PIVOTS = [["median", "Middle"], ["individual", "Each object"], ["point", "Picked point"]] as const;
+/** Drags shape the ground instead of selecting objects. */
+let terrainMode = false;
+const mode = (): Mode => (edit ? "edit" : terrainMode ? "terrain" : "object");
+let tabBefore: PropsTab | null = null; // the tab to go back to after Terrain
+function leaveTerrain(): void {
+  if (!terrainMode) return;
+  terrainMode = false;
+  brushAt = null; drawBrush();
+  if (tabBefore && layout.tab === "tool") layout.tab = tabBefore;
+  tabBefore = null;
+  syncToolbar(); placeGizmo(); refreshActions(); refreshTop(); renderProps();
+}
+function setMode(m: Mode): void {
+  if (m === mode()) return;
+  if (m === "edit") { enterEdit(); return; }
+  if (edit) exitEdit(true);
+  if (m === "object") { leaveTerrain(); return; }
+  if (!level) { toast("Open a level first."); return; }
+  armPrefab(null);
+  terrainMode = true;
+  tabBefore = layout.tab; layout.tab = "tool";
+  setHover(null); placeGizmo(); renderTerrainBar();
+  syncToolbar(); refreshActions(); refreshTop(); renderProps();
+  status("Drag on the ground to shape it");
+}
+for (const b of document.querySelectorAll<HTMLElement>("#workspaces button")) b.onclick = () => setMode(b.dataset.mode as Mode);
+$("modeBtn").onclick = (e) => openMenuFor(e.currentTarget as HTMLElement, MODES.map(([m, label]) => ({ label, keys: m === "edit" ? shownKey("editShape") : "", on: mode() === m, run: () => setMode(m) })));
+
 function applyUiScale(): void {
   const z = String(settings.uiScale || 1);
   document.documentElement.style.setProperty("--ui", z);
-  for (const id of ["props", "palette", "actionbar", "toolbar", "vpbar"]) ($(id).style as CSSStyleDeclaration & { zoom: string }).zoom = z;
+  for (const id of ["topbar", "vpbar", "toolbar", "actionbar", "shelf", "assets", "levelPane", "props", "status"]) ($(id).style as CSSStyleDeclaration & { zoom: string }).zoom = z;
 }
 function syncToolbar(): void {
   renderToolbar();
-  document.body.classList.toggle("editing", !!edit);
-  document.querySelectorAll<HTMLButtonElement>("#modeSeg button").forEach((b) => b.classList.toggle("on", (b.dataset.mode === "edit") === !!edit));
-  document.querySelectorAll<HTMLButtonElement>("#selSeg button").forEach((b) => b.classList.toggle("on", !!edit && b.dataset.sel === edit.selMode));
-  ($("pivotSel") as HTMLSelectElement).value = settings.pivot;
+  const m = mode();
+  document.body.classList.toggle("editing", m === "edit");
+  document.body.classList.toggle("terrain", m === "terrain");
+  document.querySelectorAll<HTMLElement>("#workspaces button").forEach((b) => b.classList.toggle("on", b.dataset.mode === m));
+  $("modeBtn").firstElementChild!.textContent = MODES.find((x) => x[0] === m)![1];
+  document.querySelectorAll<HTMLElement>("#selSeg button").forEach((b) => b.classList.toggle("on", !!edit && b.dataset.sel === edit.selMode));
+  document.querySelectorAll<HTMLElement>("#shadeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.shade === settings.shade));
+  $<HTMLSelectElement>("orientSel").value = settings.orientation;
+  $<HTMLSelectElement>("pivotSel").value = settings.pivot;
   $("snapBtn").classList.toggle("on", settings.snap.enabled);
-  ($("snapMode") as HTMLSelectElement).value = settings.snap.mode;
-  ($("snapMove") as HTMLInputElement).value = String(settings.snap.move);
-  ($("snapRot") as HTMLInputElement).value = String(settings.snap.rotate);
-  ($("snapScale") as HTMLInputElement).value = String(settings.snap.scale);
-  ($("snapAlign") as HTMLInputElement).checked = settings.snap.alignToSurface;
-  $("snapAlignRow").hidden = settings.snap.mode !== "surface";
-  $("wireBtn").classList.toggle("on", settings.wireframe);
-  ($("keymap") as HTMLSelectElement).value = settings.keymap;
+  $("snapMenuBtn").firstElementChild!.textContent = SNAP_MODES.find((x) => x[0] === settings.snap.mode)![1];
+  $("btnFull").classList.toggle("on", layout.full);
+  refreshLabel();
 }
-document.querySelectorAll<HTMLButtonElement>("#modeSeg button").forEach((b) => b.addEventListener("click", () => { if (b.dataset.mode === "edit") enterEdit(); else exitEdit(true); }));
-document.querySelectorAll<HTMLButtonElement>("#selSeg button").forEach((b) => b.addEventListener("click", () => setSelMode(b.dataset.sel as "edge" | "face")));
+document.querySelectorAll<HTMLElement>("#selSeg button").forEach((b) => b.addEventListener("click", () => setSelMode(b.dataset.sel as "edge" | "face")));
+document.querySelectorAll<HTMLElement>("#shadeSeg button").forEach((b) => b.addEventListener("click", () => setShade(b.dataset.shade as Shade)));
 document.querySelectorAll<HTMLElement>("[data-icon]").forEach((el) => { el.innerHTML = icon(el.dataset.icon as IconName, Number(el.dataset.size) || 16); });
-// Right panel tabs: Terrain | Features | Level (as in the game's editor)
-let rtab: "terrain" | "features" | "level" = "features";
-function setRightTab(t: typeof rtab): void {
-  if (t === rtab) return;
-  if (t === "terrain" && edit) exitEdit(true);
-  rtab = t;
-  document.querySelectorAll<HTMLButtonElement>("#rtabs button").forEach((b) => b.classList.toggle("on", b.dataset.rtab === t));
-  document.querySelectorAll<HTMLElement>(".rpane").forEach((p) => p.classList.toggle("on", p.dataset.rpane === t));
-  onRightTab(t);
-  refreshActions();
-}
-document.querySelectorAll<HTMLButtonElement>("#rtabs button").forEach((b) => b.addEventListener("click", () => setRightTab(b.dataset.rtab as typeof rtab)));
-/** Hook for the terrain tools (turns brushes on/off). */
-let onRightTab: (t: typeof rtab) => void = () => {};
 
-$("pivotSel").addEventListener("change", (e) => {
-  settings.pivot = (e.target as HTMLSelectElement).value as "median" | "individual" | "point"; saveSettings();
-  if (settings.pivot === "point" && !customPivot) startPivotPick(); else placeGizmo();
+function setAxes(v: typeof settings.orientation): void { settings.orientation = v; saveSettings(); syncToolbar(); placeGizmo(); }
+function setPivot(v: typeof settings.pivot): void {
+  settings.pivot = v; saveSettings(); syncToolbar();
+  if (v === "point" && !customPivot) startPivotPick(); else placeGizmo();
   drawPivotMarker();
-});
-$("snapBtn").addEventListener("click", toggleSnap);
-$("snapMenuBtn").addEventListener("click", (e) => openPopover(e.currentTarget as HTMLElement, $("snapPanel")));
-$("snapMode").addEventListener("change", (e) => { settings.snap.mode = (e.target as HTMLSelectElement).value as typeof settings.snap.mode; saveSettings(); syncToolbar(); applyGizmoSnap(); });
-const numSetting = (id: string, set: (v: number) => void) => $(id).addEventListener("change", (e) => {
-  const v = parseFloat((e.target as HTMLInputElement).value);
-  if (Number.isFinite(v) && v >= 0) { set(v); saveSettings(); applyGizmoSnap(); }
-  syncToolbar();
-});
-numSetting("snapMove", (v) => { settings.snap.move = v; });
-numSetting("snapRot", (v) => { settings.snap.rotate = v; });
-numSetting("snapScale", (v) => { settings.snap.scale = v; });
-$("snapAlign").addEventListener("change", (e) => { settings.snap.alignToSurface = (e.target as HTMLInputElement).checked; saveSettings(); });
-$("wireBtn").addEventListener("click", toggleWire);
-$("keymap").addEventListener("change", (e) => {
-  settings.keymap = (e.target as HTMLSelectElement).value as "blender" | "unity" | "shredsauce";
-  if (settings.keymap === "shredsauce") settings.orientation = "local"; // the game's editor moves along the object's own axes
+}
+function setKeymap(v: typeof settings.keymap): void {
+  settings.keymap = v;
+  if (v === "shredsauce") settings.orientation = "local"; // the game's editor moves along the object's own axes
   saveSettings(); renderKeys(); syncToolbar(); placeGizmo(); refreshActions();
-});
+}
+function toggleFull(): void {
+  if (!level) return;
+  setFull(!layout.full);
+  syncToolbar(); refreshActions();
+}
+const picked = (e: Event) => (e.target as HTMLSelectElement).value;
+$("orientSel").addEventListener("change", (e) => { setAxes(picked(e) as typeof settings.orientation); scheduleProps(); });
+$("pivotSel").addEventListener("change", (e) => { setPivot(picked(e) as typeof settings.pivot); scheduleProps(); });
+$("snapBtn").addEventListener("click", () => { toggleSnap(); scheduleProps(); });
+$("snapMenuBtn").addEventListener("click", (e) => { $("snapPanel").replaceChildren(...snapFields()); openPopover(e.currentTarget as HTMLElement, $("snapPanel")); });
+$("btnFull").addEventListener("click", toggleFull);
 
-// Left panel tabs
-document.querySelectorAll<HTMLButtonElement>("#palette .tabs button").forEach((b) => b.addEventListener("click", () => {
-  document.querySelectorAll("#palette .tabs button").forEach((x) => x.classList.toggle("on", x === b));
-  document.querySelectorAll<HTMLElement>("#palette .tabpane").forEach((p) => p.classList.toggle("on", p.dataset.pane === b.dataset.tab));
-  if (b.dataset.tab === "outliner") { outliner.reveal(); outliner.refresh(level, view, selected); }
-}));
-
-// Edit menu
-$("btnEdit").addEventListener("click", (e) => {
-  const none = !selected.size;
-  openMenuFor(e.currentTarget as HTMLElement, [
+// ---------- menus ----------
+const visibilityItems = (): Items => [
+  { label: "Hide", keys: "H", run: hideSelected }, { label: "Show only this", keys: "Shift+H", run: isolate }, { label: "Show all", keys: "Alt+H", run: unhideAll }, "-", { label: "Lock", run: lockSelected },
+];
+const loopItems = (): Items => {
+  const ed = edit!;
+  return [
+    { label: "Everything", keys: keyFor("all"), run: () => ed.selectAll(true) }, { label: "Nothing", keys: "Esc", run: () => ed.selectAll(false) }, "-",
+    { label: "Edge loop", keys: "Alt+click", run: () => { if (ed.selMode === "edge" && ed.selEdges.size) ed.selectLoop(); else { setSelMode("edge"); toast("Click an edge first, or Alt+click it to pick its whole loop."); } } },
+  ];
+};
+/** What each menu holds. Opened from the bars, and searched by Find anything. */
+const menus: Record<string, () => Items> = {
+  file: () => [
+    ...(FEATURES.openFromLink ? [{ label: "Open from link", run: openLinkDialog }] : []), { label: "Open", keys: "Ctrl+O", run: doOpen },
+    ...(level ? [{ label: "Save", keys: "Ctrl+S", run: () => doSave(false) }, { label: "Save as", keys: "Ctrl+Shift+S", run: () => doSave(true) }] : []), "-",
+    { label: "Import parts", run: importParts }, { label: "Export parts", run: exportParts },
+    ...(level ? ["-", { label: "Level details", run: () => { if (layout.full) toggleFull(); setTab("level"); } }] as Items : []),
+  ],
+  edit: () => [
+    { label: "Undo", keys: "Ctrl+Z", run: () => undo(false) }, { label: "Redo", keys: "Ctrl+Shift+Z", run: () => undo(true) },
+    ...(history.canUndo && !edit ? [{ label: "History", sub: history.labels.slice(0, 25).map((label, i) => ({ label: `Undo to before ${label.toLowerCase()}`, run: () => { for (let n = 0; n <= i; n++) undo(false); } })) }] : []), "-",
     { label: "Copy", keys: "Ctrl+C", run: copySelection }, { label: "Paste", keys: "Ctrl+V", run: paste }, { label: "Duplicate", keys: keyFor("dup"), run: () => duplicate(false) }, { label: "Delete", keys: keyFor("del"), run: deleteSelection }, "-",
-    { label: "Select", sub: [
-      { label: "All", keys: keyFor("all"), run: selectAll }, { label: "None", keys: "Esc", run: () => setSelection([]) }, { label: "Invert", keys: "Ctrl+I", run: invertSelection },
-      ...(none ? [] : ["-", ...selectItems()] as Items),
-    ] },
-    { label: "Visibility", sub: [
-      { label: "Hide selected", keys: "H", run: hideSelected }, { label: "Show only selected", keys: "Shift+H", run: isolate }, { label: "Show all", keys: "Alt+H", run: unhideAll }, "-", { label: "Lock selected", run: lockSelected },
-    ] }, "-",
-    { label: "Edit shape", keys: "Tab", run: () => enterEdit() }, { label: "Mirror", sub: mirrorItems() }, { label: "Subtract", run: subtractSelection }, { label: "Drop to ground", keys: "End", run: dropToGround }, "-",
-    { label: "Focus", keys: "F", run: frameSelection },
-  ]);
-});
-$("btnFile").addEventListener("click", (e) => openMenuFor(e.currentTarget as HTMLElement, [
-  ...(FEATURES.openFromLink ? [{ label: "Open from link", run: openLinkDialog }] : []), { label: "Open file", keys: "Ctrl+O", run: doOpen },
-  ...(level ? ["-", { label: "Save", keys: "Ctrl+S", run: () => doSave(false) }, { label: "Save as", keys: "Ctrl+Shift+S", run: () => doSave(true) }] as Items : []),
-]));
+    { label: "Find anything", keys: shownKey("find"), run: findAnything }, { label: "Preferences", run: openSettings },
+  ],
+  window: () => [
+    { label: "Full screen", keys: shownKey("full"), on: layout.full, run: toggleFull }, "-",
+    { label: "Object buttons over the level", on: settings.objectBar, run: () => { settings.objectBar = !settings.objectBar; saveSettings(); refreshActions(); } },
+    { label: "Mouse hints", on: settings.showMouseHint, run: () => { settings.showMouseHint = !settings.showMouseHint; saveSettings(); applyInterfaceSettings(); } },
+    { label: "Outline on hover", on: settings.hoverOutline, run: () => { settings.hoverOutline = !settings.hoverOutline; saveSettings(); applyInterfaceSettings(); } },
+  ],
+  help: () => [
+    { label: "Shortcuts", run: () => { settingsTab = "shortcuts"; openSettings(); } }, { label: "Mouse and keyboard basics", run: () => { if (layout.full) toggleFull(); layout.shut = layout.shut.filter((t) => t !== "Keys"); setTab("tool"); $("propsBody").scrollTop = 1e5; } },
+  ],
+  view: () => [
+    { label: "Focus", keys: "F", run: () => (edit ? frameEdit() : frameSelection()) }, "-",
+    { label: "Front", keys: "Num 1", run: () => rig.view("front") }, { label: "Back", keys: "Ctrl+Num 1", run: () => rig.view("back") }, { label: "Side", keys: "Num 3", run: () => rig.view("right") }, { label: "Other side", keys: "Ctrl+Num 3", run: () => rig.view("left") }, { label: "Top", keys: "Num 7", run: () => rig.view("top") }, "-",
+    { label: "Game colors", on: settings.shade === "game", run: () => setShade("game") }, { label: "Plain gray", on: settings.shade === "solid", run: () => setShade("solid") }, { label: "Wireframe", keys: "Shift+Z", on: settings.shade === "wire", run: () => setShade("wire") }, "-",
+    { label: "Show all", keys: "Alt+H", run: unhideAll }, { label: "Full screen", keys: shownKey("full"), on: layout.full, run: toggleFull },
+  ],
+  select: () => (edit ? loopItems() : [{ label: "Nothing", keys: "Esc", run: () => setSelection([]) }, "-", ...selectItems()]),
+  add: () => browserGroups().map((g) => ({ label: g.name, sub: g.items.length ? g.items.map((it) => ({ label: it.label, run: it.arm })) : [{ label: "Import parts", run: importParts }] })),
+  object: () => [
+    { label: "Edit shape", keys: "Tab", run: enterEdit }, "-",
+    { label: "Duplicate", keys: keyFor("dup"), run: () => duplicate(false) }, { label: "Repeat", keys: "Shift+R", sub: [1, 5, 10, 20].map((n) => ({ label: `Repeat ×${n}`, run: () => repeatLast(n) })) }, { label: "Mirror", keys: "Ctrl+M", sub: mirrorItems() }, "-",
+    { label: "Reset rotation", run: resetRotation }, { label: "Drop to ground", keys: "End", run: dropToGround }, { label: "Set pivot", run: startPivotPick }, { label: "Subtract", run: subtractSelection }, { label: "Save as part", run: saveAsPart }, "-",
+    { label: "Show or hide", sub: visibilityItems() }, { label: "Test this feature", run: () => doTest("feature") }, { label: "Delete", keys: keyFor("del"), run: deleteSelection },
+  ],
+  shape: () => shapeItems(),
+};
+for (const b of document.querySelectorAll<HTMLElement>("[data-menu]")) b.addEventListener("click", () => openMenuFor(b, menus[b.dataset.menu!]!()));
+
+function findAnything(): void {
+  const all = new Map<string, Findable>();
+  const add = (items: Items, prefix = "") => {
+    for (const it of items) {
+      if (it === "-") continue;
+      if (it.sub) { if (it.label !== "History") add(it.sub, prefix); }
+      else if (!all.has(it.label)) all.set(it.label, { label: it.label, note: prefix || it.keys, run: () => { it.run?.(); placeGizmo(); refreshActions(); } });
+    }
+  };
+  for (const m of level ? (edit ? ["shape", "select", "view", "edit", "file"] : ["object", "select", "view", "edit", "file", "window", "help"]) : ["file", "help"]) add(menus[m]!());
+  if (level) {
+    if (!terrainMode && !edit) all.set("Terrain", { label: "Terrain", run: () => setMode("terrain") });
+    all.set("Test in game", { label: "Test in game", note: "Ctrl+T", run: () => doTest() });
+    add(menus.add!(), "Add");
+  }
+  openFind([...all.values()].filter((f) => f.label !== "Find anything"));
+}
 
 // ---------- outliner ----------
 const outliner = new Outliner($("outlinerList"), $<HTMLInputElement>("outlinerFilter"), {
@@ -1557,89 +1678,93 @@ const outliner = new Outliner($("outlinerList"), $<HTMLInputElement>("outlinerFi
   setHidden: (ids, h) => setHidden(ids, h),
   setLocked: (ids, l) => setLocked(ids, l),
   frame: (idx) => frameIndices(idx),
+  menu: (e, idx) => { if (!idx.every((i) => selected.has(i))) setSelection(idx); openMenu(e.clientX, e.clientY, contextActions()); },
 });
 
-// ---------- palette ----------
+// ---------- object browser (and the shelf in full screen) ----------
 interface PaletteItem {
   key: string; label: string; title: string; icon?: string | null; glyph?: IconName;
   arm: () => void; drop: (e: PointerEvent) => void; extra?: () => HTMLElement;
 }
-/** Extra palette groups (saved parts, shape generators) added by other features. */
-const extraGroups: (() => { name: string; items: PaletteItem[]; header?: () => HTMLElement } | null)[] = [];
-const paletteExtras = () => extraGroups.map((f) => f()).filter((g): g is NonNullable<typeof g> => !!g);
+interface PaletteGroup { name: string; items: PaletteItem[] }
+/** Groups that other features add: saved parts, shape generators. */
+const extraGroups: (() => PaletteGroup)[] = [];
+let modelGroups: PaletteGroup[] = [];
+// The game's own order.
+const GROUP_ORDER = ["Rails", "Jumps", "Landings", "Pipe", "Blocks", "Decoration", "Features", "Other", "Build", "My parts"];
+const browserGroups = (): PaletteGroup[] => [...modelGroups, ...extraGroups.map((f) => f())].sort((a, b) => GROUP_ORDER.indexOf(a.name) - GROUP_ORDER.indexOf(b.name));
 let redrawPalette: () => void = () => {};
+
+function paletteTile(p: PaletteItem): HTMLElement {
+  const it = document.createElement("button");
+  it.type = "button";
+  it.className = "pitem" + (p.key === armedPrefab ? " armed" : "");
+  it.dataset.prefab = p.key;
+  it.title = p.title;
+  if (p.icon) { const img = document.createElement("img"); img.src = p.icon; img.alt = ""; img.draggable = false; it.append(img); }
+  else { const d = document.createElement("div"); d.className = "noimg"; d.innerHTML = icon(p.glyph ?? "object", 26); it.append(d); }
+  if (p.extra) it.append(p.extra());
+  it.append(Object.assign(document.createElement("span"), { textContent: p.label }));
+  let dragged = false;
+  it.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    dragged = false;
+    const sx = e.clientX, sy = e.clientY;
+    let ghost: HTMLDivElement | null = null;
+    const move = (m: PointerEvent) => {
+      if (!dragged && Math.hypot(m.clientX - sx, m.clientY - sy) < 6) return;
+      dragged = true;
+      if (!ghost) { ghost = document.createElement("div"); ghost.className = "dragghost"; ghost.textContent = p.label; document.body.append(ghost); }
+      ghost.style.left = `${m.clientX}px`; ghost.style.top = `${m.clientY}px`;
+    };
+    const up = (u: PointerEvent) => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      ghost?.remove();
+      if (dragged && document.elementFromPoint(u.clientX, u.clientY) === canvas) { leaveTerrain(); p.drop(u); }
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  });
+  it.onclick = () => { if (!dragged) p.arm(); };
+  return it;
+}
+
 async function buildPalette(): Promise<void> {
   const m = await loadManifest();
-  const list = $("paletteList");
-  const filter = $<HTMLInputElement>("paletteFilter");
-  const groups = new Map<string, string[]>();
+  const byGroup = new Map<string, string[]>();
   for (const [prefab, info] of Object.entries(m.prefabs)) {
     if (prefab === "Objects/PlayerStartPosition") continue;
-    let g = groups.get(info.group);
-    if (!g) groups.set(info.group, (g = []));
-    g.push(prefab);
+    const name = info.group === "Primitives" ? "Blocks" : info.group;
+    (byGroup.get(name) ?? byGroup.set(name, []).get(name)!).push(prefab);
   }
-  // Same order as the game's own editor.
-  const order = ["My parts", "Build", "Rails", "Jumps", "Landings", "Pipe", "Primitives", "Decoration", "Features", "Other"];
-  const shut = new Set<string>(JSON.parse(localStorage.getItem("sauce-palette-shut") ?? "[]") as string[]);
-  const saveShut = () => { try { localStorage.setItem("sauce-palette-shut", JSON.stringify([...shut])); } catch {} };
+  modelGroups = [...byGroup].map(([name, prefabs]) => ({ name, items: prefabs.map((p) => ({
+    key: p, label: displayName(p), icon: iconUrl(p), title: `${displayName(p)}. Click then place, or drag into the level.`,
+    arm: () => armPrefab(armedPrefab === p ? null : p), drop: (e: PointerEvent) => placeAt(e, p),
+  })) }));
+
+  const filter = $<HTMLInputElement>("paletteFilter");
+  const show = (name: string) => { layout.category = name; saveLayout(); filter.value = ""; draw(); $("paletteList").scrollTop = $("shelfList").scrollLeft = 0; };
   const draw = () => {
-    const q = filter.value.trim().toLowerCase();
-    list.textContent = "";
-    const all = new Map(groups);
-    for (const g of paletteExtras()) all.set(g.name, []);
-    for (const gname of [...all.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
-      const extra = paletteExtras().find((g) => g.name === gname);
-      const items: PaletteItem[] = extra ? extra.items : groups.get(gname)!.map((p) => ({
-        key: p, label: displayName(p), icon: iconUrl(p), title: "Click then place, or drag into the level",
-        arm: () => armPrefab(armedPrefab === p ? null : p), drop: (e: PointerEvent) => placeAt(e, p),
-      }));
-      const shown = items.filter((it) => !q || it.label.toLowerCase().includes(q));
-      if (!shown.length && !(extra && !q)) continue;
-      const h = document.createElement("button"); h.className = "pgroup"; h.innerHTML = icon(shut.has(gname) && !q ? "right" : "down", 14); h.append(gname);
-      h.onclick = () => { if (shut.has(gname)) shut.delete(gname); else shut.add(gname); saveShut(); draw(); };
-      list.append(h);
-      if (shut.has(gname) && !q) continue;
-      const grid = document.createElement("div"); grid.className = "pgrid";
-      if (extra?.header) grid.append(extra.header());
-      for (const p of shown) {
-        const it = document.createElement("div");
-        it.className = "pitem" + (p.key === armedPrefab ? " armed" : "");
-        it.dataset.prefab = p.key;
-        it.title = p.title;
-        if (p.icon) { const img = document.createElement("img"); img.src = p.icon; img.alt = ""; img.draggable = false; it.append(img); }
-        else { const d = document.createElement("div"); d.className = "noimg"; if (p.glyph) d.innerHTML = icon(p.glyph, 24); else d.textContent = "?"; it.append(d); }
-        it.append(p.label);
-        if (p.extra) it.append(p.extra());
-        let dragged = false;
-        it.addEventListener("pointerdown", (e) => {
-          if (e.button !== 0) return;
-          dragged = false;
-          const sx = e.clientX, sy = e.clientY;
-          let ghost: HTMLDivElement | null = null;
-          const move = (m: PointerEvent) => {
-            if (!dragged && Math.hypot(m.clientX - sx, m.clientY - sy) < 6) return;
-            dragged = true;
-            if (!ghost) { ghost = document.createElement("div"); ghost.className = "dragghost"; ghost.textContent = p.label; document.body.append(ghost); }
-            ghost.style.left = `${m.clientX}px`; ghost.style.top = `${m.clientY}px`;
-          };
-          const up = (u: PointerEvent) => {
-            window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-            ghost?.remove();
-            if (dragged && document.elementFromPoint(u.clientX, u.clientY) === canvas) p.drop(u);
-          };
-          window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
-        });
-        it.onclick = () => { if (!dragged) p.arm(); };
-        grid.append(it);
-      }
-      list.append(grid);
-    }
+    const q = filter.value.trim().toLowerCase(), groups = browserGroups();
+    const now = groups.find((g) => g.name === layout.category) ?? groups[0];
+    const items = q ? groups.flatMap((g) => g.items).filter((it) => it.label.toLowerCase().includes(q)) : now?.items ?? [];
+    const tabs = (counts: boolean) => groups.map((g) => {
+      const b = button(g.name, () => show(g.name));
+      b.classList.toggle("on", !q && g === now);
+      if (counts) b.append(Object.assign(document.createElement("span"), { textContent: g.items.length ? String(g.items.length) : "" }));
+      return b;
+    });
+    $("catList").replaceChildren(...tabs(true));
+    $("shelfTabs").replaceChildren(...tabs(false));
+    const empty = note(q ? "Nothing called that" : "No saved parts yet. Select objects, then Object > Save as part.");
+    $("paletteList").replaceChildren(...(items.length ? items.map(paletteTile) : [empty]));
+    $("shelfList").replaceChildren(...((now?.items.length ?? 0) ? now!.items.map(paletteTile) : [note("No saved parts yet")]));
   };
   redrawPalette = draw;
   filter.addEventListener("input", draw);
   draw();
 }
+$("shelfList").addEventListener("wheel", (e) => { if (!e.deltaX) $("shelfList").scrollLeft += e.deltaY; }, { passive: true });
+$("partsBar").append(...[button("Import parts", () => importParts(), "Add parts from a file"), button("Export parts", () => exportParts(), "Save all parts to a file")].map((b) => { b.className = "quiet"; return b; }));
 
 // ---------- edit mode (reshape blocks by edges and faces) ----------
 const unitBox = new THREE.Box3(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5));
@@ -1693,6 +1818,7 @@ const editCtx: EditCtx = {
 
 function enterEdit(): void {
   if (!level || edit) return;
+  leaveTerrain();
   if (modal) confirmModal();
   const idx = [...selected].filter((i) => isBox(level!.objects[i]!.prefab) && view.localBox(level!.objects[i]!.prefab));
   if (!idx.length) {
@@ -1929,39 +2055,58 @@ function scheduleHover(e: { clientX: number; clientY: number }): void {
 }
 
 // ---------- toolbar, action bar, right-click menu ----------
+interface ToolButton { icon: IconName; title: string; on?: boolean; off?: boolean; run: () => void }
+let toolMark: HTMLElement | null = null;
 function renderToolbar(): void {
   const el = $("toolbar");
-  const tools: [Tool & IconName, string][] = [
-    ["select", "Select"],
-    ["move", "Move"],
-    ["rotate", "Rotate"],
-    ["scale", "Scale"],
+  const cutting = !!edit && edit.tool === "cut";
+  const TOOLS: [Tool & IconName, string][] = [["select", "Select"], ["move", "Move"], ["rotate", "Rotate"], ["scale", "Scale"]];
+  let tools: (ToolButton | "-")[] = TOOLS.map(([t, title]) => ({ icon: t, title, on: activeTool() === t && !cutting, run: () => setTool(t) }));
+  if (terrainMode) {
+    const brush = (icon: IconName, title: string, tool: TTool, lower = false): ToolButton => ({
+      icon, title, on: tset.tool === tool && (tool !== "raise" || tset.lower === lower),
+      run: () => { tset.tool = tool; tset.lower = lower; saveT(); renderToolbar(); renderTerrainBar(); if (layout.tab === "tool") renderProps(); },
+    });
+    tools = [brush("raiseOnly", "Raise", "raise"), brush("lowerOnly", "Lower", "raise", true), brush("flatten", "Flatten", "flatten"), brush("smooth", "Smooth", "smooth"), brush("paint", "Paint", "paint"),
+      { icon: "trees", title: "Trees aren't supported yet", off: true, run: () => {} }];
+  } else if (edit) {
+    const ed = edit, faces = ed.selMode === "face" ? ed.selFaces.size : 0, edges = ed.selMode === "edge" ? ed.selEdges.size : 0;
+    const start = (icon: IconName, title: string, can: boolean, need: string, run: () => void): ToolButton => ({ icon, title: can ? title : `${title}: ${need}`, off: !can, run: () => { run(); placeGizmo(); refreshActions(); } });
+    tools.push("-",
+      { icon: "cut", title: `Loop cut (${shownKey("loopCut")})`, on: cutting, run: () => setTool("cut") },
+      start("extrude", `Extrude (${keyFor("extrude")})`, !!faces, "pick a face", () => ed.startModal("extrude")),
+      start("inset", "Inset (I)", !!faces, "pick a face", () => ed.startModal("inset")),
+      start("push", "Push or pull (G)", !!faces, "pick a face", () => ed.startModal("move", { alongNormal: true })),
+      start("taper", `Taper (${keyFor("taper")})`, !!faces, "pick a face", () => ed.startModal("scale")),
+      start("bridge", "Bridge (F)", faces === 2, "pick two faces", () => ed.bridge()),
+      start("bevel", "Bevel (Ctrl+B)", !!edges, "pick an edge", () => ed.startModal("bevel")),
+      start("slide", "Slide (G G)", !!edges, "pick an edge", () => ed.startModal("slide")));
+  }
+  // The blue square stays the same element, so it slides to the tool you pick.
+  toolMark ??= Object.assign(document.createElement("span"), { className: "mark" });
+  let on: HTMLElement | null = null;
+  const parts = tools.map((t) => {
+    if (t === "-") return document.createElement("hr");
+    const b = document.createElement("button");
+    b.type = "button"; b.innerHTML = icon(t.icon, 17); b.title = t.title; b.setAttribute("aria-label", t.title); b.disabled = !!t.off; b.onclick = t.run;
+    if (t.on) { b.classList.add("on"); on = b; }
+    return b;
+  });
+  if (toolMark.parentElement !== el) el.append(toolMark);
+  while (el.lastChild !== toolMark) el.lastChild!.remove();
+  while (el.firstChild !== toolMark) el.firstChild!.remove();
+  el.append(...parts);
+  toolMark.style.opacity = on ? "1" : "0";
+  if (on) toolMark.style.transform = `translateY(${(on as HTMLElement).offsetTop - 2}px)`;
+}
+/** Everything you can do to the picked faces or edges. */
+function shapeItems(): Items {
+  if (!edit) return [];
+  return [
+    ...currentActions().filter((a) => a === "-" || !(a as Action).primary), "-",
+    { label: edit.selMode === "face" ? "Switch to edges" : "Switch to faces", keys: edit.selMode === "face" ? "2" : "3", run: () => setSelMode(edit!.selMode === "face" ? "edge" : "face") },
+    { label: "Done", keys: "Tab", run: () => exitEdit(true) },
   ];
-  el.textContent = "";
-  for (const [t, title] of tools) {
-    const b = document.createElement("button");
-    b.innerHTML = icon(t, 18);
-    b.title = title;
-    b.classList.toggle("on", activeTool() === t && !(edit && edit.tool === "cut"));
-    b.onclick = () => setTool(t);
-    el.append(b);
-  }
-  // 5th tool, like the game's editor: move along the object's own axes or the world's
-  const ow = document.createElement("button");
-  const loc = settings.orientation === "local";
-  ow.innerHTML = icon(loc ? "local" : "world", 18);
-  ow.title = loc ? "Axes: object. Click for world." : "Axes: world. Click for object.";
-  ow.onclick = () => { settings.orientation = loc ? "global" : "local"; saveSettings(); syncToolbar(); placeGizmo(); };
-  el.append(ow);
-  if (edit) {
-    el.append(document.createElement("hr"));
-    const b = document.createElement("button");
-    b.innerHTML = icon("cut", 18);
-    b.title = "Loop cut (Ctrl+R)";
-    b.classList.toggle("on", edit.tool === "cut");
-    b.onclick = () => setTool("cut");
-    el.append(b);
-  }
 }
 
 /** The key shown for an action: yours if you changed it in Settings, else the layout's first one. */
@@ -2037,7 +2182,9 @@ function currentActions(): Items {
   return out;
 }
 function refreshActions(): void {
-  const acts = rtab === "terrain" ? [] : currentActions();
+  renderToolbar();
+  // object buttons over the level are for full screen, or when you turn them on; shape editing always needs Done
+  const acts = terrainMode || !(edit || layout.full || settings.objectBar) ? [] : currentActions();
   let note = "";
   if (edit) {
     const n = edit.piecesCount;
@@ -2047,8 +2194,11 @@ function refreshActions(): void {
   renderActionBar($("actionbar"), acts, note);
   const mh = $("mouseHint");
   const confirming = edit ? edit.modal : modal;
-  mh.innerHTML = !level ? "" : confirming ? "<b>Click</b> confirm · <b>Right-click</b> cancel"
-    : `<b>Click</b> select · <b>Drag</b> ${!edit ? "box select" : edit.selMode === "face" ? "push/pull face" : "move edge"} · <b>Right-click</b> menu`;
+  const hints: [string, string][] = !level ? [] : confirming ? [["Click", "confirm"], ["Right-click", "cancel"]]
+    : terrainMode ? [["Drag", "shape the ground"], ["Shift", "swap raise and lower"], ["[ ]", "size"]]
+    : armedPrefab ? [["Click", "place"], ["Esc", "stop"]]
+    : [["Click", "select"], ["Drag", !edit ? "box select" : edit.selMode === "face" ? "push or pull" : "move edge"], ["Right-click", "menu"]];
+  mh.innerHTML = hints.map(([a, b]) => `<span><b>${a}</b>${b}</span>`).join("");
 }
 
 function contextActions(): Items {
@@ -2111,35 +2261,30 @@ let genMaterial: "cube" | "concrete" = (localStorage.getItem("sauce-gen-material
 function showGenPanel(kind: GenKind): void {
   document.querySelector(".genpanel")?.remove();
   const p = genParams(kind);
-  const el = document.createElement("div");
+  const el = document.createElement("section");
   el.className = "genpanel";
-  el.innerHTML = `<h3>${GEN_NAMES[kind]}</h3>`;
-  for (const f of GEN_FIELDS[kind]) {
-    const r = document.createElement("label"); r.className = "field-row";
-    const inp = document.createElement("input");
-    if (f === "fill") { inp.type = "checkbox"; inp.checked = p.fill; }
-    else { inp.type = "number"; inp.step = f === "slabs" ? "1" : "any"; inp.value = String(p[f]); }
-    inp.onchange = () => {
-      const v = f === "fill" ? inp.checked : parseFloat(inp.value);
-      if (typeof v === "number" && !(v > 0) && f !== "deck") return;
-      (p as unknown as Record<string, number | boolean>)[f] = v;
-      try { localStorage.setItem(`sauce-gen-${kind}`, JSON.stringify(p)); } catch {}
-      el.querySelector(".gcount")!.textContent = `${generate(kind, p).length} blocks`;
-    };
-    r.append(Object.assign(document.createElement("span"), { textContent: FIELD_LABEL[f] }), inp);
-    el.append(r);
-  }
-  const mat = document.createElement("select");
-  mat.add(new Option("Snow cube", "cube")); mat.add(new Option("Concrete", "concrete"));
-  mat.value = genMaterial;
-  mat.onchange = () => { genMaterial = mat.value as "cube" | "concrete"; try { localStorage.setItem("sauce-gen-material", genMaterial); } catch {} };
-  const mr = document.createElement("label"); mr.className = "field-row"; mr.append(Object.assign(document.createElement("span"), { textContent: "Material" }), mat);
-  el.append(mr);
-  const foot = document.createElement("div"); foot.className = "gfoot";
-  foot.innerHTML = `<span class="gcount muted">${generate(kind, p).length} blocks</span>`;
-  const close = document.createElement("button"); close.textContent = "Close"; close.onclick = () => { el.remove(); if (armedPrefab?.startsWith("gen:")) armPrefab(null); };
-  foot.append(close);
-  el.append(foot);
+  const head = document.createElement("h3"), body = document.createElement("div"), made = note("");
+  body.className = "sbody2";
+  head.append(GEN_NAMES[kind]);
+  const close = button("", () => { el.remove(); if (armedPrefab?.startsWith("gen:")) armPrefab(null); }, "Close");
+  close.className = "quiet square"; close.innerHTML = icon("close", 14); close.setAttribute("aria-label", "Close");
+  head.append(close);
+  const changed = () => {
+    try { localStorage.setItem(`sauce-gen-${kind}`, JSON.stringify(p)); } catch {}
+    made.textContent = `Makes ${generate(kind, p).length} blocks`;
+  };
+  const put = (f: keyof GenParams, v: number | boolean) => { (p as unknown as Record<string, number | boolean>)[f] = v; changed(); };
+  const numbers = GEN_FIELDS[kind].filter((f) => f !== "fill");
+  body.append(
+    stack(...numbers.map((f) => numberField({
+      label: FIELD_LABEL[f], name: FIELD_LABEL[f], value: p[f] as number, min: f === "deck" ? 0 : f === "slabs" ? 1 : 0.01, max: f === "slabs" ? 200 : f === "angle" ? 180 : 1000,
+      step: f === "slabs" ? 0.1 : f === "angle" ? 0.25 : 0.05, set: (v) => put(f, f === "slabs" ? Math.round(v) : v),
+    }))),
+    line("Material", dropdown([["cube", "Snow cube"], ["concrete", "Concrete"]], genMaterial, (v) => { genMaterial = v as "cube" | "concrete"; try { localStorage.setItem("sauce-gen-material", genMaterial); } catch {} }, "Material")),
+    checkbox(FIELD_LABEL.fill, p.fill, (v) => put("fill", v)), made,
+  );
+  changed();
+  el.append(head, body);
   viewportEl.append(el);
 }
 /** Little side-view picture of a generated feature (its slabs), for the object list. */
@@ -2150,8 +2295,8 @@ function genIcon(kind: GenKind): string {
   const P = pts.map(([z, y]) => [10 + z * sc, 88 - y * sc] as const);
   const surf = P.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
   const fill = `${surf} L${P[P.length - 1]![0].toFixed(1)} 88 L${P[0]![0].toFixed(1)} 88 Z`;
-  const ticks = P.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.8" fill="#ffb347"/>`).join("");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#383b42"/><path d="${fill}" fill="#e9eef5"/><path d="${surf}" fill="none" stroke="#9fb3c8" stroke-width="2"/>${ticks}</svg>`;
+  const ticks = P.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.8" fill="#4772b3"/>`).join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="${fill}" fill="#e9eef5"/><path d="${surf}" fill="none" stroke="#9fb3c8" stroke-width="2"/>${ticks}</svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 function placeGenerated(kind: GenKind, e: { clientX: number; clientY: number }): void {
@@ -2224,42 +2369,35 @@ function placePart(key: string, e: { clientX: number; clientY: number }): void {
   markDirty();
   status(`Placed ${part.name}`);
 }
+async function exportParts(): Promise<void> {
+  if (!loadParts().length) { toast("No saved parts yet."); return; }
+  const bytes = new TextEncoder().encode(JSON.stringify({ sauceParts: 1, parts: loadParts() }, null, 1));
+  try { await saveBytes(bytes, "my-parts.sauceparts.json", null, true); } catch (err) { toast(`Export failed: ${(err as Error).message}`); }
+}
+function importParts(): void {
+  const f = document.createElement("input"); f.type = "file"; f.accept = ".json,application/json";
+  f.onchange = async () => {
+    const file = f.files?.[0]; if (!file) return;
+    try {
+      const data = JSON.parse(await file.text()) as { parts?: SavedPart[] };
+      const ok = (data.parts ?? []).filter((p) => p && typeof p.name === "string" && Array.isArray(p.objects) && p.objects.every((o) => typeof o.prefab === "string" && o.position?.length === 3 && o.rotation?.length === 4 && o.scale?.length === 3));
+      storeParts([...loadParts(), ...ok]);
+      toast(`Imported ${count(ok.length, "part")}`);
+    } catch { toast("Not a parts file."); }
+  };
+  f.click();
+}
 extraGroups.push(() => {
   const parts = loadParts();
   return {
     name: "My parts",
-    header: () => {
-      const h = document.createElement("div"); h.className = "partsbar";
-      const ex = document.createElement("button"); ex.textContent = "Export"; ex.disabled = !parts.length; ex.title = "Save all parts to a file";
-      ex.onclick = async () => {
-        const bytes = new TextEncoder().encode(JSON.stringify({ sauceParts: 1, parts: loadParts() }, null, 1));
-        try { await saveBytes(bytes, "my-parts.sauceparts.json", null, true); } catch (err) { toast(`Export failed: ${(err as Error).message}`); }
-      };
-      const im = document.createElement("button"); im.textContent = "Import"; im.title = "Add parts from a file";
-      im.onclick = () => {
-        const f = document.createElement("input"); f.type = "file"; f.accept = ".json,application/json";
-        f.onchange = async () => {
-          const file = f.files?.[0]; if (!file) return;
-          try {
-            const data = JSON.parse(await file.text()) as { parts?: SavedPart[] };
-            const ok = (data.parts ?? []).filter((p) => p && typeof p.name === "string" && Array.isArray(p.objects) && p.objects.every((o) => typeof o.prefab === "string" && o.position?.length === 3 && o.rotation?.length === 4 && o.scale?.length === 3));
-            storeParts([...loadParts(), ...ok]);
-            toast(`Imported ${count(ok.length, "part")}`);
-          } catch { toast("Not a parts file."); }
-        };
-        f.click();
-      };
-      h.append(ex, im);
-      if (!parts.length) h.append(Object.assign(document.createElement("div"), { className: "muted", textContent: "Select objects, then More > Save as part." }));
-      return h;
-    },
     items: parts.map((pt, i) => ({
       key: `part:${i}`, label: pt.name, glyph: "part",
       title: "Click then place, or drag into the level. Double-click to rename.",
       arm: () => armPrefab(armedPrefab === `part:${i}` ? null : `part:${i}`),
       drop: (e: PointerEvent) => placePart(String(i), e),
       extra: () => {
-        const x = document.createElement("button"); x.className = "pdel"; x.innerHTML = icon("close", 12); x.title = "Delete";
+        const x = document.createElement("span"); x.className = "pdel"; x.innerHTML = icon("close", 12); x.title = "Delete";
         x.onclick = (ev) => { ev.stopPropagation(); if (confirm(`Delete "${pt.name}"?`)) { const ps = loadParts(); ps.splice(i, 1); storeParts(ps); } };
         x.ondblclick = (ev) => ev.stopPropagation();
         return x;
@@ -2267,7 +2405,7 @@ extraGroups.push(() => {
     })),
   };
 });
-$("paletteList").addEventListener("dblclick", (e) => {
+for (const id of ["paletteList", "shelfList"]) $(id).addEventListener("dblclick", (e) => {
   const it = (e.target as HTMLElement).closest<HTMLElement>(".pitem");
   const key = it?.dataset.prefab;
   if (!key?.startsWith("part:")) return;
@@ -2277,7 +2415,7 @@ $("paletteList").addEventListener("dblclick", (e) => {
   if (name && parts[i]) { parts[i]!.name = name; storeParts(parts); }
 });
 
-// ---------- Terrain tab: brushes like the game's editor ----------
+// ---------- Terrain: brushes like the game's editor ----------
 type TTool = "raise" | "flatten" | "smooth" | "paint";
 const tset = (() => {
   const d = { tool: "raise" as TTool, size: 24, amount: 0.35, lower: false, shape: "soft" as BrushShape, layer: 0, slopeStep: 10, moveObjects: true };
@@ -2290,7 +2428,7 @@ brushRing.renderOrder = brushInner.renderOrder = 1005; brushRing.visible = brush
 scene.add(brushRing, brushInner);
 let brushAt: THREE.Vector3 | null = null;
 let stroke: { mode: HeightMode | "paint"; flatTo: number } | null = null;
-const terrainActive = () => rtab === "terrain" && !!level && !!terrain;
+const terrainActive = () => terrainMode && !!level && !!terrain;
 
 /** Where a ray meets the ground (marching the heightmap; cheaper than testing every triangle). */
 function groundHit(r: THREE.Raycaster): THREE.Vector3 | null {
@@ -2353,7 +2491,7 @@ window.addEventListener("pointerup", () => {
 });
 window.addEventListener("keydown", (e) => {
   if (!terrainActive() || (e.target as HTMLElement)?.tagName === "INPUT") return;
-  if (e.key === "[" || e.key === "]") { tset.size = Math.max(2, Math.min(200, Math.round(tset.size * (e.key === "]" ? 1.2 : 1 / 1.2)))); saveT(); renderTerrainPanel(); drawBrush(); }
+  if (e.key === "[" || e.key === "]") { tset.size = Math.max(2, Math.min(200, Math.round(tset.size * (e.key === "]" ? 1.2 : 1 / 1.2)))); saveT(); renderTerrainBar(); if (layout.tab === "tool") scheduleProps(); drawBrush(); }
 });
 
 function slopeBy(dir: 1 | -1): void {
@@ -2372,79 +2510,36 @@ function slopeBy(dir: 1 | -1): void {
   status(`Slope ${dir > 0 ? "steeper" : "flatter"} by ${tset.slopeStep}${r.clipped ? ". Some ground hit the height limit." : ""}`);
 }
 
-function renderTerrainPanel(): void {
-  const el = $("terrainBody");
-  if (!level) { el.textContent = "No level open"; el.classList.add("muted"); return; }
-  el.classList.remove("muted");
-  el.textContent = "";
-  const tools: [TTool | "trees", string][] = [
-    ["raise", "Raise / lower"], ["flatten", "Flatten"], ["smooth", "Smooth"], ["paint", "Paint"], ["trees", "Trees"],
-  ];
-  const row = document.createElement("div"); row.className = "ttools";
-  for (const [t, name] of tools) {
-    const b = document.createElement("button"); b.innerHTML = icon(t, 18); b.title = name;
-    b.classList.toggle("on", tset.tool === t);
-    if (t === "trees") { b.disabled = true; b.title = "Trees aren't supported yet"; }
-    else b.onclick = () => { tset.tool = t; saveT(); renderTerrainPanel(); };
-    row.append(b);
-  }
-  const title = document.createElement("div"); title.className = "ttitle"; title.textContent = tools.find((x) => x[0] === tset.tool)![1];
-  el.append(row, title);
-  const slider = (label: string, min: number, max: number, step: number, val: number, set: (v: number) => void) => {
-    const r = document.createElement("label"); r.className = "tslider";
-    const inp = document.createElement("input"); inp.type = "range"; inp.min = String(min); inp.max = String(max); inp.step = String(step); inp.value = String(val);
-    const out = document.createElement("span"); out.textContent = String(val);
-    inp.oninput = () => { set(parseFloat(inp.value)); out.textContent = inp.value; saveT(); drawBrush(); };
-    r.append(Object.assign(document.createElement("span"), { textContent: label }), inp, out);
-    return r;
-  };
-  el.append(slider("Size", 2, 200, 1, tset.size, (v) => { tset.size = v; }), slider("Amount", 0.02, 1, 0.02, tset.amount, (v) => { tset.amount = v; }));
-  if (tset.tool === "raise") {
-    const seg = document.createElement("div"); seg.className = "seg";
-    for (const [lab, low] of [["Raise", false], ["Lower", true]] as const) {
-      const b = button(lab, () => { tset.lower = low; saveT(); renderTerrainPanel(); });
-      b.classList.toggle("on", tset.lower === low); seg.append(b);
-    }
-    el.append(seg);
-  }
-  if (tset.tool === "paint") {
-    const lay = document.createElement("div"); lay.className = "tlayers";
-    level.paint.layerIds.forEach((id, k) => {
-      const b = document.createElement("button");
-      const [r, g, bl] = layerColor(id);
-      b.innerHTML = `<i style="background:rgb(${r * 255},${g * 255},${bl * 255})"></i>Layer ${k + 1}`;
-      b.title = `Texture ${id}`;
-      b.classList.toggle("on", tset.layer === k);
-      b.onclick = () => { tset.layer = k; saveT(); renderTerrainPanel(); };
-      lay.append(b);
-    });
-    if (!level.paint.layerIds.length) lay.textContent = "This level has no paint layers.";
-    el.append(lay);
-  }
-  const shapes = document.createElement("div"); shapes.className = "tshapes";
-  for (const sh of ["soft", "hard", "square"] as BrushShape[]) {
-    const b = document.createElement("button"); b.className = `tshape ${sh}`; b.title = { soft: "Soft round", hard: "Hard round", square: "Soft square" }[sh];
-    b.classList.toggle("on", tset.shape === sh);
-    b.onclick = () => { tset.shape = sh; saveT(); renderTerrainPanel(); drawBrush(); };
-    shapes.append(b);
-  }
-  el.append(shapes);
-  const field = (label: string, input: HTMLElement) => { const r = document.createElement("label"); r.className = "field-row"; r.append(Object.assign(document.createElement("span"), { textContent: label }), input); return r; };
-  const si = document.createElement("input"); si.type = "number"; si.min = "1"; si.step = "1"; si.value = String(tset.slopeStep);
-  si.onchange = () => { const v = parseFloat(si.value); if (v > 0) { tset.slopeStep = v; saveT(); } };
-  const mc = document.createElement("input"); mc.type = "checkbox"; mc.checked = tset.moveObjects;
-  mc.onchange = () => { tset.moveObjects = mc.checked; saveT(); };
-  const sl = document.createElement("div"); sl.className = "btnrow tslope";
-  sl.append(button("Steeper", () => slopeBy(1)), button("Flatter", () => slopeBy(-1)));
-  el.append(Object.assign(document.createElement("div"), { className: "sublabel", textContent: "Whole slope" }), field("Step", si), field("Move objects too", mc), sl);
-  const tip = document.createElement("div"); tip.className = "tip";
-  tip.textContent = "Drag on the ground to use the brush. Shift swaps raise and lower. [ and ] change the size.";
-  el.append(tip);
+const brushSize = () => numberField({ label: "Size", name: "Brush size", value: tset.size, min: 2, max: 200, step: 1, bar: true, set: (v) => { tset.size = v; saveT(); drawBrush(); } });
+const brushAmount = () => numberField({ label: "Strength", name: "Brush strength", value: tset.amount, min: 0.02, max: 1, step: 0.02, bar: true, set: (v) => { tset.amount = v; saveT(); } });
+const brushShape = () => dropdown([["soft", "Soft round"], ["hard", "Hard round"], ["square", "Soft square"]], tset.shape, (v) => { tset.shape = v as BrushShape; saveT(); drawBrush(); renderTerrainBar(); if (layout.tab === "tool") scheduleProps(); }, "Brush shape");
+/** The brush settings in the bar above the level. */
+function renderTerrainBar(): void {
+  const again = () => { if (layout.tab === "tool") scheduleProps(); };
+  const size = brushSize(), amount = brushAmount();
+  for (const el of [size, amount]) el.addEventListener("pointerup", again);
+  $("terrainBar").replaceChildren(size, amount, brushShape());
 }
-onRightTab = (t) => {
-  if (t === "terrain") { renderTerrainPanel(); gizmo.place(null, new THREE.Quaternion()); setHover(null); status("Drag on the ground to shape it"); }
-  else { brushAt = null; drawBrush(); placeGizmo(); }
-};
+function terrainPanels(): HTMLElement[] {
+  if (!level) return [note("No level open")];
+  const layers = document.createElement("div"); layers.className = "layers";
+  level.paint.layerIds.forEach((id, k) => {
+    const [r, g, b] = layerColor(id);
+    const el = button("", () => { tset.layer = k; tset.tool = "paint"; saveT(); renderToolbar(); renderProps(); }, `Texture ${id}`);
+    el.innerHTML = `<i style="background:rgb(${r * 255},${g * 255},${b * 255})"></i>Layer ${k + 1}`;
+    el.classList.toggle("on", tset.layer === k);
+    layers.append(el);
+  });
+  const again = (el: HTMLElement) => { el.addEventListener("pointerup", renderTerrainBar); return el; };
+  return [
+    section("Brush", stack(again(brushSize()), again(brushAmount())), line("Shape", brushShape()), note("Shift swaps raise and lower. [ and ] change the size.")),
+    section("Paint", level.paint.layerIds.length ? layers : note("This level has no paint layers.")),
+    section("Whole slope",
+      line("Step", numberField({ name: "Slope step", value: tset.slopeStep, min: 1, max: 500, step: 0.1, set: (v) => { tset.slopeStep = Math.max(1, Math.round(v)); saveT(); } })),
+      checkbox("Move objects too", tset.moveObjects, (v) => { tset.moveObjects = v; saveT(); }),
+      buttonRow(button("Steeper", () => slopeBy(1)), button("Flatter", () => slopeBy(-1)))),
+  ];
+}
 
 // ---------- picked pivot point ----------
 let customPivot: THREE.Vector3 | null = null;
@@ -2549,7 +2644,7 @@ function runAction(id: string): void {
     copy: copySelection, paste, cut: () => { copySelection(); deleteSelection(); },
     selectAll, selectNone: () => { if (armedPrefab) armPrefab(null); else setSelection([]); }, invert: invertSelection,
     selectMenu: () => openMenu(lastMouse.x, lastMouse.y, selectItems()), selectLinked, focus: frameSelection, drop: dropToGround,
-    hide: hideSelected, isolate, unhide: unhideAll, mirror: () => openMenu(lastMouse.x, lastMouse.y, mirrorItems()), wire: toggleWire, editShape: enterEdit,
+    hide: hideSelected, isolate, unhide: unhideAll, mirror: () => openMenu(lastMouse.x, lastMouse.y, mirrorItems()), wire: toggleWire, editShape: enterEdit, find: findAnything, full: toggleFull, addMenu: () => openMenu(lastMouse.x, lastMouse.y, menus.add!()),
     editDone: () => exitEdit(true), edges: () => setSelMode("edge"), faces: () => setSelMode("face"),
     eMove: () => ed?.startModal("move"), eRotate: () => ed?.startModal("rotate"), eScale: () => ed?.startModal("scale"),
     extrude: () => ed?.startModal("extrude"), inset: () => ed?.startModal("inset"), bevel: () => ed?.startModal("bevel"),
@@ -2588,7 +2683,6 @@ window.addEventListener("keydown", (e) => {
 // ---------- Settings dialog ----------
 let settingsTab: "controls" | "shortcuts" | "interface" | "editing" = "controls";
 function applyInterfaceSettings(): void {
-  document.body.classList.toggle("no-actionbar", !settings.showActionBar);
   document.body.classList.toggle("no-mousehint", !settings.showMouseHint);
   rig.flySpeed = settings.moveSpeed;
   applyUiScale();
@@ -2605,15 +2699,15 @@ function openSettings(): void {
   const draw = (keepScroll = true) => {
     const top = keepScroll ? box.querySelector(".sbody")?.scrollTop ?? 0 : 0;
     box.textContent = "";
-    const nav = document.createElement("nav"); nav.innerHTML = "<h2>Settings</h2>";
+    const nav = document.createElement("nav"); nav.innerHTML = "<h2>Preferences</h2>";
     for (const [id, name, ic] of PAGES) {
-      const b = document.createElement("button"); b.innerHTML = icon(ic); b.append(name); b.classList.toggle("on", settingsTab === id);
+      const b = document.createElement("button"); b.innerHTML = icon(ic, 14); b.append(name); b.classList.toggle("on", settingsTab === id);
       b.onclick = () => { settingsTab = id; draw(false); };
       nav.append(b);
     }
     nav.append(Object.assign(document.createElement("span"), { className: "grow" }), button("Reset all settings", () => {
       if (!confirm("Reset all settings? Levels and parts are kept.")) return;
-      Object.assign(settings, DEFAULT_SETTINGS()); save(); $<HTMLSelectElement>("keymap").value = settings.keymap; draw();
+      Object.assign(settings, DEFAULT_SETTINGS()); save(); applyShade(); draw();
     }));
     const page = document.createElement("div"); page.className = "page";
     const head = document.createElement("header"); head.innerHTML = `<h3>${PAGES.find((p) => p[0] === settingsTab)![1]}</h3>`;
@@ -2680,7 +2774,7 @@ function openSettings(): void {
     const tool = (ic: IconName, title: string, fn: () => void) => { const b = document.createElement("button"); b.innerHTML = icon(ic, 14); b.title = title; b.setAttribute("aria-label", title); b.onclick = () => { fn(); save(); draw(); }; return b; };
 
     if (settingsTab === "controls") {
-      select("Layout", LAYOUTS, () => settings.keymap, (v) => { $<HTMLSelectElement>("keymap").value = v; $("keymap").dispatchEvent(new Event("change")); });
+      select("Works like", LAYOUTS, () => settings.keymap, (v) => setKeymap(v as typeof settings.keymap));
       h("Camera");
       slider("Move speed", 5, 300, 5, () => settings.moveSpeed, (v) => { settings.moveSpeed = v; });
       slider("Look sensitivity", 0.2, 3, 0.1, () => settings.lookSens, (v) => { settings.lookSens = v; }, "×");
@@ -2720,7 +2814,7 @@ function openSettings(): void {
     } else if (settingsTab === "interface") {
       select("Interface size", [["1", "100%"], ["1.15", "115%"], ["1.3", "130%"], ["1.5", "150%"]], () => String(settings.uiScale || 1), (v) => { settings.uiScale = parseFloat(v); });
       check("Outline on hover", () => settings.hoverOutline, (v) => { settings.hoverOutline = v; });
-      check("Action bar", () => settings.showActionBar, (v) => { settings.showActionBar = v; });
+      check("Object buttons over the level", () => settings.objectBar, (v) => { settings.objectBar = v; });
       check("Mouse hints", () => settings.showMouseHint, (v) => { settings.showMouseHint = v; });
     } else {
       select("Axes", [["local", "Object"], ["global", "World"]], () => settings.orientation, (v) => { settings.orientation = v as "local" | "global"; });
@@ -2739,15 +2833,14 @@ function openSettings(): void {
   };
   draw();
 }
-$("btnSettings").onclick = openSettings;
 
 // ---------- wire up ----------
-$("btnSave").onclick = () => doSave(false);
 $("btnUndo").onclick = () => undo(false);
 $("btnRedo").onclick = () => undo(true);
 $("btnTest").onclick = () => doTest();
 $("btnTestMenu").onclick = (e) => testMenu(e.currentTarget as HTMLElement);
 $("btnBrowse").onclick = doOpen;
+document.body.classList.add("empty");
 $("linkOpen").hidden = !FEATURES.openFromLink;
 $("btnBrowse").classList.toggle("accent", !FEATURES.openFromLink); // the main way in when there's no link box
 if (FEATURES.openFromLink) linkForm($<HTMLFormElement>("linkForm"));
@@ -2756,12 +2849,11 @@ syncTestButton();
 window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 
 applyInterfaceSettings();
+applyShade();
 syncToolbar();
-renderKeys();
 refreshActions();
 buildPalette();
 afterSelection();
-renderLevelPanel();
 
 // Hooks for automated checks.
 (window as unknown as { sauce: unknown }).sauce = {

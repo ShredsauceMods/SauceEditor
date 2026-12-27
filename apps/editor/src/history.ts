@@ -31,6 +31,8 @@ export class History {
     return s;
   }
   clear(): void { this.undoStack = []; this.redoStack = []; }
+  /** What each undo step would take back, newest first. */
+  get labels(): string[] { return this.undoStack.map((e) => e.label).reverse(); }
   get canUndo(): boolean { return this.undoStack.length > 0; }
   get canRedo(): boolean { return this.redoStack.length > 0; }
   /** Ground copies are big: keep only the newest few (older entries still undo their objects). */
