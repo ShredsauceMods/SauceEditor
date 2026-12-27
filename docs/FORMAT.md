@@ -48,8 +48,8 @@ Most request and response bodies are **base64 of gzip** (they start with `H4sI`)
 | ... | i32 | 1 to 4 | Paint layer count. A new level has 1 layer; painting with another texture adds one (about 1 MB each at 512×512) |
 | ... | i32 × layers | 0, 4, 3, 2 | Which terrain texture each layer uses |
 | ... | f32 × (w·h·layers) | - | Paint weights, layer index changing fastest; each cell adds up to 1 (to within about 0.2%) |
-| ... | i32 | 145 (0 in every new level) | Count of an unknown record type, probably from an older editor version |
-| ... | 48 bytes × count | - | **Not decoded.** 12 floats each; many are 1.0, and 3 look like RGB. Possibly foliage, lights or level settings |
+| ... | i32 | 145 (0 in new levels) | Tree count |
+| ... | 48 bytes × count | - | Trees: i32 prototype, f32 ×3 color, f32 ×3 lightmap color, f32 height scale, f32 width scale, f32 ×3 position (0..1 of the terrain). The editor keeps them as they are |
 | ... | i32 | 4380 | Object count |
 | ... | object × count | | See below |
 | end | i32 | 0 | Unknown trailing value (maybe an empty list) |
@@ -67,11 +67,12 @@ Most request and response bodies are **base64 of gzip** (they start with `H4sI`)
 | u8 | hasColor | 0 or 1. The editor only lets players tint concrete, letters and some features; new concrete is 0.729 gray |
 | f32 ×3 | color RGB | Present only if hasColor = 1; values 0..1 |
 | i32 | concrete type | **1 none, 2 slide, 3 box, 4 rail** (confirmed with one block of each). 0 on anything that isn't concrete, and on most concrete in the older level |
-| u8 | ? | Always 0 so far |
+| u8 | hasData | 0 or 1 |
+| string | data | Present only if hasData = 1. On `Objects/Primitives/Custom feature` it's the custom feature's ID, e.g. `CMwsdK` |
 
 ### Prefab paths (confirmed from the game's saves)
 
-- `Objects/Primitives/`: `10x10x10 cube`, `1x1x1 concrete block`, `5x1x1 concrete block`, `10x1x2 concrete block`, `10x10x1 concrete block`
+- `Objects/Primitives/`: `10x10x10 cube`, `1x1x1 concrete block`, `5x1x1 concrete block`, `10x1x2 concrete block`, `10x10x1 concrete block`, `Custom feature`
 - `Objects/Rails/`: `Short flat rail`, `Long flat rail`, `Flat rail`, `Flat-down rail`, `Small rail`, `Box`, `Small box`, `Logo box`, `Battleship`, `dfd rail`, `Tube rainbow`, `Tube dfd`, `Tube battleship`
 - `Objects/Jumps/`: `Little jump`, `Big jump` (placed at scale 13.40 × 15.93 × 30.51), `Big kicky jump`
 - `Objects/Pipe/`: `Medium_qp`, `Halfpipe`
@@ -88,5 +89,5 @@ Most request and response bodies are **base64 of gzip** (they start with `H4sI`)
 ## Open questions
 
 - Header bytes 1 to 8 and the third `512`: identical in every level so far.
-- The 48-byte records (only in the older level); the per-object flag and last byte (always 1 and 0); `levelType` (always 0 so far).
+- The per-object flag (always 1); `levelType` (always 0 so far).
 - Limits: maximum object count, file size and coordinates.

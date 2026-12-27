@@ -5,9 +5,9 @@
 //   u8 version | i32 ? | u8 ? | u8 ? | u16 ? | f32 sizeX | f32 sizeY | f32 sizeZ
 //   i32 hmW | i32 hmH | f32[hmW*hmH] heights (0..1)
 //   i32 splatW | i32 splatH | i32 ? | i32 layers | i32[layers] layerIds | f32[splatW*splatH*layers]
-//   i32 n | n * 48 bytes (not decoded yet)
+//   i32 trees | trees * 48 bytes
 //   i32 objectCount | objects: i32 id | string path | f32 pos[3] | f32 rot[4] | f32 scale[3]
-//                     | u8 flag | u8 hasColor | [f32 rgb[3] if hasColor] | i32 concrete type | u8 ?
+//                     | u8 flag | u8 hasColor | [f32 rgb[3] if hasColor] | i32 concrete type | u8 hasData | [string data if hasData]
 //   i32 trailing (0 in all samples so far)
 
 function readString(u8, p) {
@@ -51,7 +51,8 @@ export function summarizeLevel(buf) {
       p = next + 40;
       const hasColor = u8[p + 1];
       if (hasColor > 1) throw new Error(`unexpected value in object ${i}`);
-      p += 2 + (hasColor ? 12 : 0) + 4 + 1;
+      p += 2 + (hasColor ? 12 : 0) + 4;
+      if (u8[p++]) p = readString(u8, p).next; // a custom feature's ID
       if (p > u8.length) throw new Error("ran past end of file");
       types[path] = (types[path] || 0) + 1;
       found++;

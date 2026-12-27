@@ -56,8 +56,10 @@ export function readLevel(bytes: Uint8Array): Level {
     if (hasColor > 1) throw new FormatError(`${what} ("${prefab}"): unexpected color flag ${hasColor}`, start);
     const color: Rgb | null = hasColor ? [r.f32(what), r.f32(what), r.f32(what)] : null;
     const concreteType = r.i32(what);
-    const unknownByte = r.u8(what);
-    objects.push({ id, prefab, position, rotation, scale, flag, color, concreteType, unknownByte });
+    const hasData = r.u8(what);
+    if (hasData > 1) throw new FormatError(`${what} ("${prefab}"): unexpected data flag ${hasData}`, r.pos - 1);
+    const data = hasData ? r.string(`${what} data`) : null;
+    objects.push({ id, prefab, position, rotation, scale, flag, color, concreteType, data });
   }
 
   const trailing = r.raw(r.remaining, "trailing bytes");
@@ -114,7 +116,8 @@ export function writeLevel(level: Level): Uint8Array {
       w.u8(0);
     }
     w.i32(o.concreteType);
-    w.u8(o.unknownByte);
+    if (o.data == null) w.u8(0);
+    else { w.u8(1); w.string(o.data); }
   }
 
   w.raw(level.trailing);
@@ -135,7 +138,7 @@ export function structuralIssues(level: Level): string[] {
   level.objects.forEach((o, i) => {
     if (!Number.isInteger(o.id) || o.id < -2147483648 || o.id > 2147483647) out.push(`object ${i}: id must be a 32-bit integer`);
     if (!Number.isInteger(o.concreteType) || o.concreteType < -2147483648 || o.concreteType > 2147483647) out.push(`object ${i}: concreteType must be a 32-bit integer`);
-    if (o.flag < 0 || o.flag > 255 || o.unknownByte < 0 || o.unknownByte > 255) out.push(`object ${i}: byte field out of range`);
+    if (o.flag < 0 || o.flag > 255) out.push(`object ${i}: byte field out of range`);
   });
   return out;
 }

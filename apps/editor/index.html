@@ -10,29 +10,18 @@
 <body>
 <header id="topbar">
   <span class="brand">Sauce Editor</span>
-  <button id="btnOpen" title="Open a level or capture (Ctrl+O)">Open</button>
-  <button id="btnSave" title="Save (Ctrl+S)">Save</button>
-  <button id="btnSaveAs" title="Save as… (Ctrl+Shift+S)">Save as</button>
+  <button id="btnFile" class="quiet">File<i data-icon="down" data-size="14"></i></button>
+  <button id="btnSave" class="quiet" title="Save (Ctrl+S)">Save</button>
+  <button id="btnEdit" class="quiet">Edit<i data-icon="down" data-size="14"></i></button>
   <span class="sep"></span>
-  <button id="btnUndo" title="Undo (Ctrl+Z)">Undo</button>
-  <button id="btnRedo" title="Redo (Ctrl+Shift+Z / Ctrl+Y)">Redo</button>
-  <div class="menu">
-    <button id="btnEdit">Edit<i data-icon="down" data-size="14"></i></button>
-    <div class="menulist" id="editMenu"></div>
-  </div>
-  <span class="sep"></span>
-  <span class="split">
-    <button id="btnTest" class="accent" >Test in game</button><button id="btnTestMenu" class="accent" title="Choose where the ride starts" aria-label="Choose where the ride starts"><i data-icon="down" data-size="14"></i></button>
-  </span>
-  <span id="fileName" class="muted"></span>
-  <span class="grow"></span>
+  <button id="btnUndo" class="quiet square" title="Undo (Ctrl+Z)" aria-label="Undo"><i data-icon="undo"></i></button>
+  <button id="btnRedo" class="quiet square" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><i data-icon="redo"></i></button>
+  <span id="fileName"></span>
   <span id="stats" class="muted"></span>
-  <select id="keymap" title="Controls">
-    <option value="shredsauce">Shredsauce</option>
-    <option value="blender">Blender</option>
-    <option value="unity">Unity</option>
-  </select>
-  <button id="btnSettings"><i data-icon="settings"></i>Settings</button>
+  <span class="split">
+    <button id="btnTest" class="accent">Test in game</button><button id="btnTestMenu" class="accent square" title="Where the ride starts" aria-label="Where the ride starts"><i data-icon="down" data-size="14"></i></button>
+  </span>
+  <button id="btnSettings" class="quiet square" title="Settings" aria-label="Settings"><i data-icon="settings" data-size="18"></i></button>
 </header>
 
 <aside id="palette">
@@ -41,59 +30,51 @@
     <button data-tab="outliner">Outliner</button>
   </div>
   <div class="tabpane on" data-pane="objects">
-    <input id="paletteFilter" placeholder="Search" spellcheck="false">
+    <input id="paletteFilter" type="search" placeholder="Search" spellcheck="false">
     <div id="paletteList"></div>
   </div>
   <div class="tabpane" data-pane="outliner">
-    <input id="outlinerFilter" placeholder="Search name or ID" spellcheck="false">
+    <input id="outlinerFilter" type="search" placeholder="Search name or ID" spellcheck="false">
     <div id="outlinerList"></div>
   </div>
 </aside>
 
 <main id="viewport">
   <canvas id="canvas"></canvas>
+  <div id="toolbar"></div>
   <div id="vpbar">
     <div class="seg" id="modeSeg">
-      <button data-mode="object" title="Move, rotate and scale objects (Tab)"><i data-icon="object"></i>Object</button>
-      <button data-mode="edit" title="Reshape blocks by their edges and faces (Tab)"><i data-icon="edit"></i>Edit</button>
+      <button data-mode="object" title="Move, rotate and scale objects (Tab)">Object</button>
+      <button data-mode="edit" title="Reshape blocks by their edges and faces (Tab)">Edit</button>
     </div>
     <div class="seg" id="selSeg">
-      <button data-sel="edge" title="Edges (2)"><i data-icon="edge"></i>Edges</button>
-      <button data-sel="face" title="Faces (3)"><i data-icon="face"></i>Faces</button>
+      <button data-sel="edge" title="Edges (2)">Edges</button>
+      <button data-sel="face" title="Faces (3)">Faces</button>
     </div>
-    <label class="inc" id="precisionWrap" title="How far blocks can stick out at sharp corners. Lower is more exact but uses more blocks.">Precision<input id="precision" type="number" step="0.01" min="0.005"></label>
-    <span class="vsep"></span>
-    <select id="orientSel" title="Axes">
-      <option value="global">Global</option>
-      <option value="local">Local</option>
-    </select>
+    <span class="split">
+      <button id="snapBtn" class="tog" title="Snapping (hold Ctrl to flip)"><i data-icon="snap"></i>Snap</button><button id="snapMenuBtn" class="square" title="Snap settings" aria-label="Snap settings"><i data-icon="down" data-size="14"></i></button>
+    </span>
     <select id="pivotSel" title="Rotate and scale around">
-      <option value="median">Median</option>
-      <option value="individual">Individual</option>
-      <option value="point">Picked point</option>
+      <option value="median">Pivot: middle</option>
+      <option value="individual">Pivot: each object</option>
+      <option value="point">Pivot: picked point</option>
     </select>
-    <span class="vsep"></span>
-    <button id="snapBtn" class="tog" title="Snapping (hold Ctrl to flip)">Snap</button>
-    <select id="snapMode" title="Snap to">
-      <option value="grid">Grid</option>
-      <option value="points">Corners</option>
-      <option value="surface">Surface</option>
-    </select>
-    <label class="inc" title="Move step"><i data-icon="stepMove" data-size="14"></i><input id="snapMove" type="number" step="any" min="0"></label>
-    <label class="inc" title="Rotate step (degrees)"><i data-icon="stepRotate" data-size="14"></i><input id="snapRot" type="number" step="any" min="0"></label>
-    <label class="inc" title="Scale step"><i data-icon="scale" data-size="14"></i><input id="snapScale" type="number" step="any" min="0"></label>
-    <label class="chk" title="Tilt objects to match the surface"><input id="snapAlign" type="checkbox"> Align</label>
-    <span class="vsep"></span>
-    <button id="wireBtn" class="tog" title="Wireframe (Shift+Z)">Wire</button>
+    <button id="wireBtn" class="tog square" title="Wireframe (Shift+Z)" aria-label="Wireframe"><i data-icon="wire"></i></button>
   </div>
-  <div id="toolbar"></div>
-  <div id="actionbar"></div>
   <div id="viewWidget"></div>
-  <div id="dropHint" class="overlay">
-    <h2>Open a Shredsauce level</h2>
-    <p>Drop a <b>.zip</b> or <b>.bin</b> here, or click <b>Open</b>.</p>
+  <div id="welcome">
+    <form class="card" id="linkForm">
+      <h2>Open a level</h2>
+      <div class="field"><input id="linkInput" placeholder="Paste a shredsauce.com level link" aria-label="Level link" spellcheck="false" autocomplete="off"><button class="accent" type="submit">Open</button></div>
+      <p id="linkError" class="warn" hidden></p>
+      <p class="or"><span>or</span></p>
+      <button type="button" id="btnBrowse" class="wide"><i data-icon="file"></i>Choose a file</button>
+      <p class="muted">You can also drop a .zip or .bin here.</p>
+    </form>
   </div>
+  <div id="dropHint" hidden>Drop to open</div>
   <div id="modeHint"></div>
+  <div id="actionbar"></div>
 </main>
 
 <aside id="props">
@@ -103,32 +84,38 @@
     <button data-rtab="level">Level</button>
   </div>
   <div class="rpane on" data-rpane="features">
+    <section id="propsBody" class="muted">Nothing selected</section>
     <section>
-      <h3>Selection</h3>
-      <div id="propsBody" class="muted">Nothing selected</div>
-    </section>
-    <section>
-      <h3>Keys</h3>
+      <div class="shead"><h3>Keys</h3>
+        <select id="keymap" title="Controls">
+          <option value="shredsauce">Shredsauce</option>
+          <option value="blender">Blender</option>
+          <option value="unity">Unity</option>
+        </select>
+      </div>
       <div class="keys"></div>
     </section>
   </div>
-  <div class="rpane" data-rpane="terrain">
-    <div id="terrainBody" class="muted">No level open</div>
-  </div>
-  <div class="rpane" data-rpane="level">
-    <section>
-      <h3>Level</h3>
-      <div id="levelBody" class="muted">No level open</div>
-    </section>
-    <section>
-      <h3>Editor</h3>
-      <div id="editorSettings"></div>
-    </section>
-  </div>
+  <div class="rpane" data-rpane="terrain"><section id="terrainBody" class="muted">No level open</section></div>
+  <div class="rpane" data-rpane="level"><section id="levelBody" class="muted">No level open</section></div>
 </aside>
 
-<footer id="status"><span id="statusText">Ready</span><span class="grow"></span><span id="mouseHint"></span></footer>
-<div id="toast"></div>
+<footer id="status"><span id="statusText">Ready</span><span id="mouseHint"></span></footer>
+
+<div id="snapPanel" class="popover" hidden>
+  <label class="field-row"><span>Snap to</span>
+    <select id="snapMode">
+      <option value="grid">Grid</option>
+      <option value="points">Corners</option>
+      <option value="surface">Surface</option>
+    </select>
+  </label>
+  <label class="field-row"><span>Move step</span><input id="snapMove" type="number" step="any" min="0"></label>
+  <label class="field-row"><span>Rotate step</span><span class="unit"><input id="snapRot" type="number" step="any" min="0">°</span></label>
+  <label class="field-row"><span>Scale step</span><input id="snapScale" type="number" step="any" min="0"></label>
+  <label class="field-row" id="snapAlignRow"><span>Tilt to surface</span><input id="snapAlign" type="checkbox"></label>
+</div>
+<div id="toast" role="status"></div>
 <input id="fileInput" type="file" accept=".zip,.bin,application/octet-stream" hidden>
 <script type="module" src="./src/main.ts"></script>
 </body>

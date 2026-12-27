@@ -52,7 +52,7 @@ export function levelFromJson(j: LevelJson): Level {
     heightmap: { width: j.heightmap.width, height: j.heightmap.height, heights: b64ToF32(j.heightmap.heights) },
     paint: { width: j.paint.width, height: j.paint.height, unknownInt: j.paint.unknownInt, layerIds: j.paint.layerIds, weights: b64ToF32(j.paint.weights) },
     unknownRecords: j.unknownRecords.map(fromB64),
-    objects: j.objects.map((o) => ({ ...o, color: o.color ?? null })),
+    objects: j.objects.map((o) => ({ ...o, color: o.color ?? null, data: o.data ?? null })),
     trailing: fromB64(j.trailing),
   };
 }

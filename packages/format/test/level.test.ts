@@ -16,9 +16,9 @@ function tinyLevel(): Level {
     paint: { width: 2, height: 1, unknownInt: 2, layerIds: [0, 4], weights: new Float32Array([1, 0, 0.25, 0.75]) },
     unknownRecords: [new Uint8Array(48).fill(7)],
     objects: [
-      { id: 2147483647, prefab: "Objects/PlayerStartPosition", position: [1, 2, 3], rotation: [0, 0, 0, 1], scale: [1, 1, 1], flag: 1, color: null, concreteType: 0, unknownByte: 0 },
-      { id: 211523456, prefab: "assets/features/{version}/{platform}/bigcylinder", position: [-5.5, 0.25, 9], rotation: [0, 0.7071068, 0, 0.7071068], scale: [100, 100, 100], flag: 1, color: [1, 0.5, 0], concreteType: 2, unknownByte: 0 },
-      { id: 7, prefab: "Objects/Primitives/Ünïcödé name that is longer than one hundred and twenty-seven bytes so the length prefix needs two bytes ............", position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1], flag: 1, color: null, concreteType: 0, unknownByte: 0 },
+      { id: 2147483647, prefab: "Objects/PlayerStartPosition", position: [1, 2, 3], rotation: [0, 0, 0, 1], scale: [1, 1, 1], flag: 1, color: null, concreteType: 0, data: null },
+      { id: 211523456, prefab: "assets/features/{version}/{platform}/bigcylinder", position: [-5.5, 0.25, 9], rotation: [0, 0.7071068, 0, 0.7071068], scale: [100, 100, 100], flag: 1, color: [1, 0.5, 0], concreteType: 2, data: null },
+      { id: 7, prefab: "Objects/Primitives/Ünïcödé name that is longer than one hundred and twenty-seven bytes so the length prefix needs two bytes ............", position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1], flag: 1, color: null, concreteType: 0, data: null },
     ],
     trailing: new Uint8Array(4),
   };
@@ -27,6 +27,16 @@ function tinyLevel(): Level {
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 describe("synthetic level", () => {
+  it("keeps a custom feature's ID", () => {
+    const lvl = tinyLevel();
+    lvl.objects.splice(1, 0, { ...lvl.objects[0]!, id: 9, prefab: "Objects/Primitives/Custom feature", data: "CMwsdK" });
+    const bytes = writeLevel(lvl), back = readLevel(bytes);
+    expect(back.objects[1]!.data).toBe("CMwsdK");
+    expect(back.objects[2]!.prefab).toBe(lvl.objects[2]!.prefab); // what follows is still read from the right place
+    expect(same(writeLevel(back), bytes)).toBe(true);
+    expect(same(writeLevel(levelFromJson(JSON.parse(JSON.stringify(levelToJson(back))))), bytes)).toBe(true);
+  });
+
   it("round-trips through binary", () => {
     const bytes = writeLevel(tinyLevel());
     const back = readLevel(bytes);

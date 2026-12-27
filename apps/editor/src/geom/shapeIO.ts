@@ -74,7 +74,7 @@ export function boxToObject(b: BoxOut, style: CellStyle, lb: THREE.Box3, id: num
     flag: 1,
     color: style.color ? [...style.color] as [number, number, number] : null,
     concreteType: style.concreteType,
-    unknownByte: 0,
+    data: null,
   };
 }
 
