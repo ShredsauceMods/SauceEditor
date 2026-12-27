@@ -86,19 +86,11 @@ export class CameraRig {
     const dx = e.clientX - this.last.x, dy = e.clientY - this.last.y;
     this.last.set(e.clientX, e.clientY);
     if (this.dragging === "orbit") {
-      const os = 0.005 * settings.orbitSens, oy = settings.invertY ? -1 : 1;
-      this.spherical.theta -= dx * os;
-      this.spherical.phi = THREE.MathUtils.clamp(this.spherical.phi - dy * os * oy, 0.02, Math.PI - 0.02);
-      this.apply();
+      this.orbitBy(dx, dy);
     } else if (this.dragging === "pan") {
-      const scale = (this.spherical.radius * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * 2) / this.dom.clientHeight;
-      const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrix, 0);
-      const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrix, 1);
-      this.target.addScaledVector(right, -dx * scale).addScaledVector(up, dy * scale);
-      this.apply();
+      this.panBy(dx, dy);
     } else if (this.dragging === "zoom") {
-      this.spherical.radius = THREE.MathUtils.clamp(this.spherical.radius * Math.exp((dy - dx) * 0.005), 1, 6000);
-      this.apply();
+      this.zoomBy(dx, dy);
     } else if (this.dragging === "fly") {
       const ls = 0.003 * settings.lookSens, ly = settings.invertY ? -1 : 1;
       this.flyYaw -= dx * ls;
@@ -109,6 +101,25 @@ export class CameraRig {
       this.apply();
     }
   };
+
+  // Turn, slide and zoom the view by a mouse movement in pixels.
+  orbitBy(dx: number, dy: number): void {
+    const os = 0.005 * settings.orbitSens, oy = settings.invertY ? -1 : 1;
+    this.spherical.theta -= dx * os;
+    this.spherical.phi = THREE.MathUtils.clamp(this.spherical.phi - dy * os * oy, 0.02, Math.PI - 0.02);
+    this.apply();
+  }
+  panBy(dx: number, dy: number): void {
+    const scale = (this.spherical.radius * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * 2) / this.dom.clientHeight;
+    const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrix, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrix, 1);
+    this.target.addScaledVector(right, -dx * scale).addScaledVector(up, dy * scale);
+    this.apply();
+  }
+  zoomBy(dx: number, dy: number): void {
+    this.spherical.radius = THREE.MathUtils.clamp(this.spherical.radius * Math.exp((dy - dx) * 0.005), 1, 6000);
+    this.apply();
+  }
 
   private onUp = (e: PointerEvent) => {
     if (!this.dragging) return;

@@ -10,113 +10,101 @@
 <body>
 <header id="topbar">
   <span class="brand">Sauce Editor</span>
-  <button id="btnFile" class="quiet">File<i data-icon="down" data-size="14"></i></button>
-  <button id="btnSave" class="quiet" title="Save (Ctrl+S)">Save</button>
-  <button id="btnEdit" class="quiet">Edit<i data-icon="down" data-size="14"></i></button>
-  <span class="sep"></span>
+  <nav class="menubar" aria-label="Main menu">
+    <button data-menu="file">File</button><button data-menu="edit">Edit</button><button data-menu="window">Window</button><button data-menu="help">Help</button>
+  </nav>
+  <nav id="workspaces" aria-label="Workspaces">
+    <button data-mode="object">Layout</button><button data-mode="edit" title="Reshape blocks by their edges and faces (Tab)">Modeling</button><button data-mode="terrain">Terrain</button>
+  </nav>
+  <span class="grow"></span>
   <button id="btnUndo" class="quiet square" title="Undo (Ctrl+Z)" aria-label="Undo"><i data-icon="undo"></i></button>
   <button id="btnRedo" class="quiet square" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><i data-icon="redo"></i></button>
-  <span id="fileName"></span>
-  <span id="stats" class="muted"></span>
+  <button id="btnLevel" class="drop" data-menu="file" title="Level"><span id="fileName"></span><i data-icon="down" data-size="12"></i></button>
   <span class="split">
-    <button id="btnTest" class="accent">Test in game</button><button id="btnTestMenu" class="accent square" title="Where the ride starts" aria-label="Where the ride starts"><i data-icon="down" data-size="14"></i></button>
+    <button id="btnTest" class="accent"></button><button id="btnTestMenu" class="accent square" title="Where the ride starts" aria-label="Where the ride starts"><i data-icon="down" data-size="12"></i></button>
   </span>
-  <button id="btnSettings" class="quiet square" title="Settings" aria-label="Settings"><i data-icon="settings" data-size="18"></i></button>
 </header>
 
-<aside id="palette">
-  <div class="tabs">
-    <button data-tab="objects" class="on">Objects</button>
-    <button data-tab="outliner">Outliner</button>
-  </div>
-  <div class="tabpane on" data-pane="objects">
-    <input id="paletteFilter" type="search" placeholder="Search" spellcheck="false">
-    <div id="paletteList"></div>
-  </div>
-  <div class="tabpane" data-pane="outliner">
-    <input id="outlinerFilter" type="search" placeholder="Search name or ID" spellcheck="false">
-    <div id="outlinerList"></div>
-  </div>
-</aside>
-
-<main id="viewport">
-  <canvas id="canvas"></canvas>
-  <div id="toolbar"></div>
+<main id="viewArea" class="area">
   <div id="vpbar">
-    <div class="seg" id="modeSeg">
-      <button data-mode="object" title="Move, rotate and scale objects (Tab)">Object</button>
-      <button data-mode="edit" title="Reshape blocks by their edges and faces (Tab)">Edit</button>
-    </div>
+    <button id="modeBtn" class="drop" title="Mode"><span></span><i data-icon="down" data-size="12"></i></button>
     <div class="seg" id="selSeg">
       <button data-sel="edge" title="Edges (2)">Edges</button>
       <button data-sel="face" title="Faces (3)">Faces</button>
     </div>
-    <span class="split">
-      <button id="snapBtn" class="tog" title="Snapping (hold Ctrl to flip)"><i data-icon="snap"></i>Snap</button><button id="snapMenuBtn" class="square" title="Snap settings" aria-label="Snap settings"><i data-icon="down" data-size="14"></i></button>
-    </span>
-    <select id="pivotSel" title="Rotate and scale around">
-      <option value="median">Pivot: middle</option>
-      <option value="individual">Pivot: each object</option>
-      <option value="point">Pivot: picked point</option>
-    </select>
-    <button id="wireBtn" class="tog square" title="Wireframe (Shift+Z)" aria-label="Wireframe"><i data-icon="wire"></i></button>
+    <nav class="menubar" aria-label="View menus">
+      <button data-menu="view">View</button><button data-menu="select">Select</button><button data-menu="add">Add</button><button data-menu="object">Object</button><button data-menu="shape">Shape</button>
+    </nav>
+    <div id="terrainBar"></div>
+    <span class="grow"></span>
+    <div id="axesBar">
+      <select id="orientSel" title="Axes to move and rotate along"><option value="local">Object axes</option><option value="global">World axes</option></select>
+      <select id="pivotSel" title="Rotate and scale around">
+        <option value="median">Middle</option>
+        <option value="individual">Each object</option>
+        <option value="point">Picked point</option>
+      </select>
+      <span class="split">
+        <button id="snapBtn" class="tog square" title="Snapping (hold Ctrl to flip)" aria-label="Snapping"><i data-icon="snap" data-size="14"></i></button><button id="snapMenuBtn" class="drop" title="Snap settings"><span></span><i data-icon="down" data-size="12"></i></button>
+      </span>
+    </div>
+    <span class="grow"></span>
+    <div class="seg" id="shadeSeg" role="group" aria-label="View style">
+      <button data-shade="wire" title="Wireframe (Shift+Z)" aria-label="Wireframe"><i data-icon="world" data-size="14"></i></button>
+      <button data-shade="solid" title="Plain gray" aria-label="Plain gray"><i data-icon="solid" data-size="14"></i></button>
+      <button data-shade="game" title="Game colors" aria-label="Game colors"><i data-icon="mountain" data-size="14"></i></button>
+    </div>
+    <button id="btnFull" class="quiet square tog" title="Full screen (Shift+Space)" aria-label="Full screen"><i data-icon="full" data-size="14"></i></button>
   </div>
-  <div id="viewWidget"></div>
-  <div id="welcome">
-    <form class="card" id="linkForm">
-      <h2>Open a level</h2>
-      <div id="linkOpen" hidden>
-      <div class="field"><input id="linkInput" placeholder="Paste a shredsauce.com level link" aria-label="Level link" spellcheck="false" autocomplete="off"><button class="accent" type="submit">Open</button></div>
-      <p id="linkError" class="warn" hidden></p>
-      <p class="or"><span>or</span></p>
-      </div>
-      <button type="button" id="btnBrowse" class="wide"><i data-icon="file"></i>Choose a file</button>
-      <p class="muted">You can also drop a .zip or .bin here.</p>
-    </form>
+  <div id="viewport">
+    <canvas id="canvas"></canvas>
+    <div id="toolbar" role="toolbar" aria-label="Tools"></div>
+    <div id="viewLabel"></div>
+    <div id="viewWidget" title="Drag to turn the view"></div>
+    <div id="viewDrag">
+      <button id="viewZoom" type="button" tabindex="-1" title="Drag to zoom" aria-label="Drag to zoom"><i data-icon="zoom" data-size="15"></i></button>
+      <button id="viewPan" type="button" tabindex="-1" title="Drag to move the view" aria-label="Drag to move the view"><i data-icon="hand" data-size="15"></i></button>
+    </div>
+    <div id="welcome">
+      <form class="card" id="linkForm">
+        <h2>Open a level</h2>
+        <div id="linkOpen" hidden>
+        <div class="field"><input id="linkInput" placeholder="Paste a shredsauce.com level link" aria-label="Level link" spellcheck="false" autocomplete="off"><button class="accent" type="submit">Open</button></div>
+        <p id="linkError" class="warn" hidden></p>
+        <p class="or"><span>or</span></p>
+        </div>
+        <button type="button" id="btnBrowse" class="wide"><i data-icon="file"></i>Choose a file</button>
+        <p class="muted">You can also drop a .zip or .bin here.</p>
+      </form>
+    </div>
+    <div id="dropHint" hidden>Drop to open</div>
+    <div id="modeHint"></div>
+    <div id="actionbar"></div>
+    <section id="shelf" aria-label="Object shelf"><div id="shelfTabs"></div><div id="shelfList"></div></section>
   </div>
-  <div id="dropHint" hidden>Drop to open</div>
-  <div id="modeHint"></div>
-  <div id="actionbar"></div>
 </main>
 
-<aside id="props">
-  <div class="tabs" id="rtabs">
-    <button data-rtab="terrain">Terrain</button>
-    <button data-rtab="features" class="on">Features</button>
-    <button data-rtab="level">Level</button>
-  </div>
-  <div class="rpane on" data-rpane="features">
-    <section id="propsBody" class="muted">Nothing selected</section>
-    <section>
-      <div class="shead"><h3>Keys</h3>
-        <select id="keymap" title="Controls">
-          <option value="shredsauce">Shredsauce</option>
-          <option value="blender">Blender</option>
-          <option value="unity">Unity</option>
-        </select>
-      </div>
-      <div class="keys"></div>
-    </section>
-  </div>
-  <div class="rpane" data-rpane="terrain"><section id="terrainBody" class="muted">No level open</section></div>
-  <div class="rpane" data-rpane="level"><section id="levelBody" class="muted">No level open</section></div>
-</aside>
+<section id="assets" class="area" aria-label="Objects">
+  <div class="ahead"><i data-icon="part" data-size="14"></i><h3>Objects</h3><span id="partsBar"></span><span class="grow"></span><label class="search"><i data-icon="search" data-size="12"></i><input id="paletteFilter" type="search" placeholder="Search objects" aria-label="Search objects" spellcheck="false"></label></div>
+  <div class="abody"><div id="catList"></div><div id="paletteList"></div></div>
+</section>
 
-<footer id="status"><span id="statusText">Ready</span><span id="mouseHint"></span></footer>
+<section id="levelPane" class="area" aria-label="In this level">
+  <div class="ahead"><i data-icon="tree" data-size="14"></i><label class="search"><i data-icon="search" data-size="12"></i><input id="outlinerFilter" type="search" placeholder="Search name or ID" aria-label="Search this level" spellcheck="false"></label></div>
+  <div id="outlinerList"></div>
+</section>
 
-<div id="snapPanel" class="popover" hidden>
-  <label class="field-row"><span>Snap to</span>
-    <select id="snapMode">
-      <option value="grid">Grid</option>
-      <option value="points">Corners</option>
-      <option value="surface">Surface</option>
-    </select>
-  </label>
-  <label class="field-row"><span>Move step</span><input id="snapMove" type="number" step="any" min="0"></label>
-  <label class="field-row"><span>Rotate step</span><span class="unit"><input id="snapRot" type="number" step="any" min="0">°</span></label>
-  <label class="field-row"><span>Scale step</span><input id="snapScale" type="number" step="any" min="0"></label>
-  <label class="field-row" id="snapAlignRow"><span>Tilt to surface</span><input id="snapAlign" type="checkbox"></label>
-</div>
+<section id="props" class="area" aria-label="Properties">
+  <div id="ptabs" role="tablist" aria-label="Properties"></div>
+  <div class="pbody"><h3 id="propsTitle"></h3><div id="propsBody"></div></div>
+</section>
+
+<footer id="status"><span id="mouseHint"></span><span id="statusText" role="status">Ready</span><span class="grow"></span><span id="stats"></span></footer>
+
+<div class="splitter v" id="splitRight" title="Drag to resize"></div>
+<div class="splitter h" id="splitBottom" title="Drag to resize"></div>
+<div class="splitter h" id="splitLevel" title="Drag to resize"></div>
+<div id="snapPanel" class="popover" hidden></div>
 <div id="toast" role="status"></div>
 <input id="fileInput" type="file" accept=".zip,.bin,application/octet-stream" hidden>
 <script type="module" src="./src/main.ts"></script>

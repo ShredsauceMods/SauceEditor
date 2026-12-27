@@ -37,7 +37,7 @@ Only you see the test version, and nothing is uploaded. To keep it, open the tes
 
 ## Controls
 
-Pick a layout next to **Keys** in the right panel. On a Mac, use `Cmd` instead of `Ctrl`. You can change any shortcut in **Settings**.
+Pick how the keys work in **Edit > Preferences > Controls**. On a Mac, use `Cmd` instead of `Ctrl`. You can change any shortcut there too.
 
 | Action | Shredsauce | Blender | Unity |
 |---|---|---|---|
@@ -63,19 +63,32 @@ These are the same in every layout:
 | Hide / show only selected / show all | `H` / `Shift+H` / `Alt+H` |
 | Reshape blocks | `Tab` |
 | Test from the start / from here | `Ctrl+T` / `Ctrl+Shift+T` |
+| Find any object or action | `F3` |
+| Add an object | `Shift+A` |
+| Full screen | `Shift+Space` |
 
 While moving, rotating or scaling with a key, press `X`, `Y` or `Z` to lock an axis (twice for the object's own axis), type a number, then press `Enter`. Right-click an object for everything you can do with it.
+
+## The window
+
+- **Layout, Modeling, Terrain:** the tabs at the top switch between placing objects, reshaping blocks and shaping the ground.
+- **Bottom:** the objects you can place. In full screen they move to a shelf over the level.
+- **Top right:** everything in the level, by type. Click a name to select it, or use the eye and lock.
+- **Bottom right:** what's selected, in tabs. Drag any number sideways to change it (`Shift` for small steps), or click it and type. Sums like `12*3` work.
+- **Axis balls:** drag them to turn the view, or click X, Y or Z to look along it. The buttons below zoom and move the view when you drag them.
+- **View style:** wireframe, plain gray or game colors, at the top right of the level.
+- Drag the gaps between panels to resize them. Double-click one to reset it.
 
 ## Features
 
 - **Objects:** click one in the list, then click in the level, or drag it in.
 - **Build:** makes kickers, quarter pipes and hills out of slabs.
 - **Fans of slabs:** duplicate a slab, rotate the copy, then press **Repeat**. **Set pivot** picks a corner or edge to turn around.
-- **My parts:** select objects and use **More > Save as part** to place them again in any level. Export and import parts as a file.
+- **My parts:** select objects and use **Object > Save as part** to place them again in any level. Export and import parts as a file.
 - **Snap:** to a grid, to corners, or to the surface under the cursor. Hold `Ctrl` to turn it on or off while you move something.
-- **Axes:** move along the object's own axes or the world's, with the last button on the left toolbar.
+- **Axes:** move along the object's own axes or the world's, with the axes menu above the level.
 - **Stretch one side:** with **Scale** on and one block selected, drag a blue knob.
-- **Align and spread:** select several objects and use the panel on the right.
+- **Align and spread:** select several objects and open the **Arrange** tab.
 - **Copy and paste:** `Ctrl+C` and `Ctrl+V`, also between levels.
 - **Subtract:** select blocks, then `Shift`+click the cutter last, to cut out doors and windows.
 - **Terrain:** raise, lower, flatten, smooth and paint. `[` and `]` change the brush size, and `Shift` flips raise and lower. The tree tool doesn't work yet.
