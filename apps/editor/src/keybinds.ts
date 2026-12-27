@@ -25,6 +25,10 @@ export const ACTIONS: KeyAction[] = [
   { id: "undo", label: "Undo", group: "General", ctx: "always", defaults: { all: B("Ctrl+KeyZ") } },
   { id: "redo", label: "Redo", group: "General", ctx: "always", defaults: { all: B("Ctrl+Shift+KeyZ", "Ctrl+KeyY") } },
 
+  { id: "find", label: "Find anything", group: "General", ctx: "always", defaults: { all: B("F3") } },
+  { id: "full", label: "Full screen", group: "General", ctx: "always", defaults: { all: B("Shift+Space") } },
+  { id: "addMenu", label: "Add menu", group: "Objects", ctx: "object", defaults: { all: B("Shift+KeyA") } },
+
   { id: "grab", label: "Move", group: "Objects", ctx: "object", defaults: { all: B("KeyG") } },
   { id: "rotate", label: "Rotate", group: "Objects", ctx: "object", defaults: { blender: B("KeyR"), shredsauce: B("KeyR") } },
   { id: "scale", label: "Scale", group: "Objects", ctx: "object", defaults: { blender: B("KeyS"), shredsauce: B("KeyT") } },

@@ -1,5 +1,6 @@
 import { listCaptures, getBlobs, updateCapture, deleteCapture } from "./lib/db.js";
 import { buildZip } from "./lib/zip.js";
+import { testLevel } from "./lib/editors.js";
 
 const $ = (s) => document.querySelector(s);
 const enc = new TextEncoder();
@@ -174,17 +175,11 @@ slotOn.addEventListener("change", () => setSlot({ urlid: slotLevel.value, enable
 slotForward.addEventListener("change", () => setSlot({ bringForward: slotForward.checked }));
 
 async function pollEditor() {
-  try {
-    const r = await fetch("http://127.0.0.1:47615/status", { cache: "no-store" });
-    const s = await r.json();
-    editorState.className = s.hasLevel ? "ok-dot" : "muted";
-    editorState.textContent = s.hasLevel
-      ? `Sauce Editor connected. Test level: "${s.title || "untitled"}" (${(s.bytes / 1048576).toFixed(2)} MB, sent #${s.levelVersion})`
-      : "Sauce Editor connected. Press Test in game there to send a level.";
-  } catch {
-    editorState.className = "bad-dot";
-    editorState.textContent = "Sauce Editor isn't running.";
-  }
+  const s = await testLevel();
+  editorState.className = s.hasLevel ? "ok-dot" : s.connected ? "muted" : "bad-dot";
+  editorState.textContent = s.hasLevel ? `Last sent: "${s.title || "untitled"}" (${(s.bytes / 1048576).toFixed(1)} MB)`
+    : s.connected ? "Sauce Editor is open. Press Test in game there to send a level."
+    : "No level sent yet. Press Test in game in Sauce Editor.";
 }
 setInterval(pollEditor, 3000);
 pollEditor();

@@ -30,14 +30,14 @@ Download from **Releases > Latest build**.
 Set up once: click the helper's icon, pick one of your levels under **Test slot** (a throwaway one is best) and tick **Use test slot**.
 
 1. Press **Test in game** in Sauce Editor. The menu next to it picks where you start: the level's start, the middle of your view, or just before the selected feature.
-2. The game tab comes to the front. Open your test-slot level again from the level list. You don't need to reload the page.
+2. The game tab comes to the front. Open your test-slot level again from the level list. You don't need to reload the page. In a browser, the level opens by itself if the game isn't open yet.
 3. Press `Alt+Shift+E` in the game to go back to the editor. You can change this key at `chrome://extensions/shortcuts`.
 
 Only you see the test version, and nothing is uploaded. To keep it, open the test-slot level in the game's own editor while the test slot is on, and save it there.
 
 ## Controls
 
-Pick a layout next to **Keys** in the right panel. On a Mac, use `Cmd` instead of `Ctrl`. You can change any shortcut in **Settings**.
+Pick how the keys work in **Edit > Preferences > Controls**. On a Mac, use `Cmd` instead of `Ctrl`. You can change any shortcut there too.
 
 | Action | Shredsauce | Blender | Unity |
 |---|---|---|---|
@@ -63,19 +63,32 @@ These are the same in every layout:
 | Hide / show only selected / show all | `H` / `Shift+H` / `Alt+H` |
 | Reshape blocks | `Tab` |
 | Test from the start / from here | `Ctrl+T` / `Ctrl+Shift+T` |
+| Find any object or action | `F3` |
+| Add an object | `Shift+A` |
+| Full screen | `Shift+Space` |
 
 While moving, rotating or scaling with a key, press `X`, `Y` or `Z` to lock an axis (twice for the object's own axis), type a number, then press `Enter`. Right-click an object for everything you can do with it.
+
+## The window
+
+- **Layout, Modeling, Terrain:** the tabs at the top switch between placing objects, reshaping blocks and shaping the ground.
+- **Bottom:** the objects you can place. In full screen they move to a shelf over the level.
+- **Top right:** everything in the level, by type. Click a name to select it, or use the eye and lock.
+- **Bottom right:** what's selected, in tabs. Drag any number sideways to change it (`Shift` for small steps), or click it and type. Sums like `12*3` work.
+- **Axis balls:** drag them to turn the view, or click X, Y or Z to look along it. The buttons below zoom and move the view when you drag them.
+- **View style:** wireframe, plain gray or game colors, at the top right of the level.
+- Drag the gaps between panels to resize them. Double-click one to reset it.
 
 ## Features
 
 - **Objects:** click one in the list, then click in the level, or drag it in.
 - **Build:** makes kickers, quarter pipes and hills out of slabs.
 - **Fans of slabs:** duplicate a slab, rotate the copy, then press **Repeat**. **Set pivot** picks a corner or edge to turn around.
-- **My parts:** select objects and use **More > Save as part** to place them again in any level. Export and import parts as a file.
+- **My parts:** select objects and use **Object > Save as part** to place them again in any level. Export and import parts as a file.
 - **Snap:** to a grid, to corners, or to the surface under the cursor. Hold `Ctrl` to turn it on or off while you move something.
-- **Axes:** move along the object's own axes or the world's, with the last button on the left toolbar.
+- **Axes:** move along the object's own axes or the world's, with the axes menu above the level.
 - **Stretch one side:** with **Scale** on and one block selected, drag a blue knob.
-- **Align and spread:** select several objects and use the panel on the right.
+- **Align and spread:** select several objects and open the **Arrange** tab.
 - **Copy and paste:** `Ctrl+C` and `Ctrl+V`, also between levels.
 - **Subtract:** select blocks, then `Shift`+click the cutter last, to cut out doors and windows.
 - **Terrain:** raise, lower, flatten, smooth and paint. `[` and `]` change the brush size, and `Shift` flips raise and lower. The tree tool doesn't work yet.
@@ -105,7 +118,7 @@ Press `Tab` again when you're done, or **Cancel** to throw the changes away. The
 - It only captures your own levels. Other people's levels are dropped.
 - It only swaps the level you picked as your test slot, and only if the server says you own it.
 - Captures stay in your browser until you download them.
-- Test levels are shared only on your own computer (127.0.0.1). Websites can't read them from there.
+- Test levels stay on your own computer. Only Sauce Editor's own page can send one to the helper.
 
 The game sends level data to every player's browser, so someone with their own tools can still copy a level. The helper doesn't do that.
 
@@ -137,9 +150,16 @@ You need Node.js 20.19+ or 22.12+, and Rust for the desktop app. Linux also need
 ```bash
 npm install
 npm test                                        # format library tests
-npm run dev --workspace @sauce/editor           # editor at http://localhost:5173 (no Test in game)
+npm run dev --workspace @sauce/editor           # editor at http://localhost:5173
 npm run tauri --workspace @sauce/editor -- dev  # desktop app with hot reload
 ```
+
+### Web version
+
+The editor also runs as a website, with Test in game working through the helper extension.
+
+1. Add the site's address to the `editor-bridge.js` entry in `capture-extension/manifest.json`, e.g. `"https://example.com/editor/*"`. Until then the helper only answers `localhost:5173`.
+2. Run `npm run build --workspace @sauce/editor` and upload `apps/editor/dist` to any static host. The helper is included as `SauceEditor-extension.zip`.
 
 ### Hidden features
 

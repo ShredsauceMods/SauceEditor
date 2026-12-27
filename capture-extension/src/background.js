@@ -11,6 +11,7 @@ import { parseMultipart } from "./lib/multipart.js";
 import { addCapture, countCaptures } from "./lib/db.js";
 import { summarizeLevel } from "./lib/levelinfo.js";
 import { isSensitive, redactUrl, redactJson, redactText } from "./lib/redact.js";
+import { focusEditor, saveTabLevel, testLevel, testLevelBytes } from "./lib/editors.js";
 
 const TOOL_VERSION = chrome.runtime.getManifest().version;
 const TRAFFIC_MAX = 500;
@@ -357,8 +358,7 @@ async function handle(rec) {
 
 // ---------- Test slot ----------
 // When the game downloads the level chosen as the test slot, and the server says the signed-in
-// player owns it, replace its levelData with the level currently in Sauce Editor (127.0.0.1).
-const EDITOR = "http://127.0.0.1:47615";
+// player owns it, replace its levelData with the last level sent from Sauce Editor.
 
 async function decodeLayers(text) {
   const layers = [];
@@ -391,14 +391,6 @@ async function encodeLayers(value, layers) {
   return cur;
 }
 
-async function editorStatus() {
-  try {
-    const r = await fetch(`${EDITOR}/status`, { cache: "no-store" });
-    if (!r.ok) return { connected: false };
-    return { connected: true, ...(await r.json()) };
-  } catch { return { connected: false }; }
-}
-
 async function trySwap(text) {
   const { testSlot } = await chrome.storage.local.get("testSlot");
   if (!testSlot?.enabled || !testSlot.urlid) return null;
@@ -416,13 +408,9 @@ async function trySwap(text) {
 
   let bytes;
   try {
-    const r = await fetch(`${EDITOR}/level`, { cache: "no-store" });
-    if (!r.ok) { await note("test slot not used: no test level yet, press Test in game in Sauce Editor"); return null; }
-    bytes = new Uint8Array(await r.arrayBuffer());
-  } catch {
-    await note("test slot not used: Sauce Editor isn't running");
-    return null;
-  }
+    bytes = await testLevelBytes();
+  } catch { /* the app closed just now */ }
+  if (!bytes) { await note("test slot not used: no test level, press Test in game in Sauce Editor"); return null; }
   const summary = summarizeLevel(bytes);
   if (!summary.ok) { await note(`test slot not used: the editor's level looks broken (${summary.error || "unrecognized"})`); return null; }
 
@@ -459,13 +447,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type !== "ss-poll") return;
   if (!fromGame(sender) || !sender.tab) { sendResponse({}); return; }
   pollChain = pollChain.then(async () => {
-    const st = await editorStatus();
+    const st = await testLevel();
     if (!st.connected) return {};
     const { testSlot = {}, lastTestVersion } = await chrome.storage.local.get(["testSlot", "lastTestVersion"]);
-    // remember per editor run (the version counter restarts when the editor restarts)
-    const key = `${st.started ?? ""}:${st.levelVersion ?? 0}`;
-    if (lastTestVersion === key) return {};
-    await chrome.storage.local.set({ lastTestVersion: key });
+    if (lastTestVersion === st.key) return {};
+    await chrome.storage.local.set({ lastTestVersion: st.key });
     // the first look just learns where things are; only a level sent after that counts as "new"
     if (lastTestVersion === undefined || !st.hasLevel) return {};
     if (!testSlot.enabled) return {};
@@ -483,7 +469,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 // Shortcut from the game back to the editor (default Alt+Shift+E; change it at chrome://extensions/shortcuts).
 chrome.commands?.onCommand.addListener((cmd) => {
-  if (cmd === "back-to-editor") fetch(`${EDITOR}/focus`, { method: "POST" }).catch(() => {});
+  if (cmd === "back-to-editor") focusEditor().catch(() => {});
+});
+
+// ---------- Sauce Editor in a browser tab ----------
+// Only the pages editor-bridge.js runs on may send levels.
+const EDITOR_PAGES = chrome.runtime.getManifest().content_scripts.find((c) => c.js.includes("src/editor-bridge.js")).matches.map((m) => m.replace(/\*$/, ""));
+const fromEditor = (sender) => !!sender.tab && sender.frameId === 0 && EDITOR_PAGES.some((page) => sender.url?.startsWith(page));
+
+async function takeLevel(msg) {
+  const bytes = fromB64(msg.b64);
+  const summary = summarizeLevel(bytes);
+  if (!summary.ok) return { error: `The helper couldn't read this level (${summary.error || "unrecognized"}).` };
+  await saveTabLevel(msg.title, msg.b64, bytes.length);
+  const { testSlot = {} } = await chrome.storage.local.get("testSlot");
+  if (!testSlot.enabled || !testSlot.urlid) return { needsSlot: true };
+  // A game tab that's already open notices by itself (ss-poll). Otherwise open the test level.
+  if ((await chrome.tabs.query({ url: "https://shredsauce.com/*" })).length) return { sent: true };
+  await chrome.tabs.create({ url: `https://shredsauce.com/level/${testSlot.urlid}/test` });
+  return { sent: true, opened: true };
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg?.type?.startsWith("ss-editor-")) return;
+  if (!fromEditor(sender)) { sendResponse({ error: "This page can't use the helper." }); return; }
+  (async () => {
+    await chrome.storage.local.set({ editorTab: sender.tab.id });
+    if (msg.type === "ss-editor-level") return takeLevel(msg);
+    if (msg.type === "ss-editor-setup") await chrome.tabs.create({ url: chrome.runtime.getURL("src/captures.html") });
+    return { ready: true };
+  })().then(sendResponse, (e) => sendResponse({ error: String(e.message || e) }));
+  return true;
 });
 
 chrome.action.onClicked.addListener(() => chrome.tabs.create({ url: chrome.runtime.getURL("src/captures.html") }));

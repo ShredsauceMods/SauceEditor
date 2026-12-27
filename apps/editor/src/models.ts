@@ -1,5 +1,6 @@
 import { readZip } from "./zip";
 import * as THREE from "three";
+import { drawing } from "./pictures";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
@@ -63,14 +64,19 @@ export async function loadManifest(): Promise<Manifest> {
 }
 export function getManifest(): Manifest | null { return manifest; }
 
+/** Readable names for objects the game only has code names for. */
+const NAMES: Record<string, string> = {
+  lighttower: "Light tower", bigcylinder: "Big cylinder", sbox: "S box", cbox: "C box", lightsource: "Light source", shinylightcube: "Light cube", PlayerStartPosition: "Start position",
+};
 export function displayName(prefab: string): string {
   const letter = /\/letters\/(alp|num)(.)$/.exec(prefab);
   if (letter) return `${letter[1] === "alp" ? "Letter" : "Number"} ${letter[2]!.toUpperCase()}`;
-  return manifest?.prefabs[prefab]?.name ?? prefab.split("/").pop() ?? prefab;
+  const name = manifest?.prefabs[prefab]?.name ?? prefab.split("/").pop() ?? prefab;
+  return NAMES[name] ?? name;
 }
 export function iconUrl(prefab: string): string | null {
   const i = manifest?.prefabs[prefab]?.icon;
-  return i ? packUrl(packFiles, i, "image/png") : null;
+  return i ? packUrl(packFiles, i, "image/png") : drawing(prefab);
 }
 export function isConcrete(prefab: string): boolean { return prefab.includes("concrete"); }
 

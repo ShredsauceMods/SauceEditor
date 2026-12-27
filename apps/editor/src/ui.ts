@@ -81,6 +81,12 @@ function show(items: Items, anchor: Box, side: Side, from: HTMLElement | null, d
 export function openMenu(x: number, y: number, items: Items): void {
   show(items, { left: x, top: y, right: x, bottom: y }, "below", null, 0);
 }
+// With a menu bar's menu open, moving to the next name in that bar opens its menu.
+document.addEventListener("pointerover", (e) => {
+  const from = open[0]?.from, to = e.target instanceof Element ? e.target.closest<HTMLElement>(".menubar > button") : null;
+  if (from && to && to !== from && from.parentElement?.classList.contains("menubar")) to.click();
+});
+
 /** A menu that belongs to a button. Pressing the button again closes it. */
 export function openMenuFor(button: HTMLElement, items: Items, side: Side = "below"): void {
   if (justClosed === button) { justClosed = null; return; }
@@ -167,7 +173,7 @@ export function renderActionBar(el: HTMLElement, actions: Items, note = ""): voi
     if (a === "-") { const sep = document.createElement("span"); sep.className = "absep"; el.append(sep); continue; }
     const b = document.createElement("button");
     b.className = "abtn" + (a.primary ? " primary" : "") + (a.on ? " on" : "");
-    b.innerHTML = `<span>${a.label}</span>${a.sub ? icon("up", 14) : ""}${a.keys ? kbd(a.keys) : ""}`;
+    b.innerHTML = `<span>${a.label}</span>${a.sub ? icon("up", 12) : ""}${a.keys ? kbd(a.keys) : ""}`;
     if (a.title) b.title = a.title;
     b.onclick = (e) => { e.stopPropagation(); if (a.sub) openMenuFor(b, a.sub, "above"); else a.run?.(); };
     el.append(b);

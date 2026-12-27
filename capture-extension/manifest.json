@@ -41,6 +41,15 @@
       ],
       "run_at": "document_start",
       "all_frames": true
+    },
+    {
+      "matches": [
+        "http://localhost:5173/*"
+      ],
+      "js": [
+        "src/editor-bridge.js"
+      ],
+      "run_at": "document_start"
     }
   ],
   "commands": {

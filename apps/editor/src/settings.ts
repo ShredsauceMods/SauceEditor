@@ -2,6 +2,7 @@
 
 export type Keymap = "blender" | "unity" | "shredsauce";
 export type Tool = "select" | "move" | "rotate" | "scale" | "cut";
+export type Shade = "game" | "solid" | "wire";
 export type SnapMode = "grid" | "surface" | "points";
 
 export interface Settings {
@@ -10,7 +11,8 @@ export interface Settings {
   orientation: "global" | "local";
   pivot: "median" | "individual" | "point";
   snap: { enabled: boolean; mode: SnapMode; move: number; rotate: number; scale: number; alignToSurface: boolean };
-  wireframe: boolean;
+  /** How the level is drawn: as in the game, in plain gray, or as lines. */
+  shade: Shade;
   /** Edit mode: how far a block may stick out at sharp corners (units). */
   precision: number;
   /** Size of panels and buttons (1 = 100%). */
@@ -28,7 +30,8 @@ export interface Settings {
   zoomSpeed: number;
   invertY: boolean;
   hoverOutline: boolean;
-  showActionBar: boolean;
+  /** Show the object buttons over the level (they always show in full screen). */
+  objectBar: boolean;
   showMouseHint: boolean;
   selMode: "edge" | "face";
   /** Tool used in edit mode (separate, so the gizmo doesn't cover the edges you want to click). */
@@ -41,7 +44,7 @@ const DEFAULTS: Settings = {
   orientation: "local",
   pivot: "median",
   snap: { enabled: false, mode: "grid", move: 1, rotate: 15, scale: 0.1, alignToSurface: true },
-  wireframe: false,
+  shade: "game",
   precision: 0.05,
   uiScale: 1,
   testFrom: "start",
@@ -54,7 +57,7 @@ const DEFAULTS: Settings = {
   zoomSpeed: 1,
   invertY: false,
   hoverOutline: true,
-  showActionBar: true,
+  objectBar: false,
   showMouseHint: true,
   selMode: "face",
   editTool: "select",
