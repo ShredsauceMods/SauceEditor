@@ -21,8 +21,9 @@ Download from **Releases > Latest build**.
 
 ## Open a level
 
-- **From a link:** paste a `shredsauce.com/level/...` link. This works for any level people can open without signing in.
-- **From a file:** save your level in the Shredsauce editor, click the helper's icon, then **Download** on that capture. Open the zip in Sauce Editor or drag it onto the window. Use this for private levels.
+1. Save your level in the Shredsauce editor. The helper captures it within a few seconds.
+2. Click the helper's icon, then **Download** on that capture.
+3. Click **Choose a file** in Sauce Editor and pick the zip, or drag it onto the window.
 
 ## Test in game
 
@@ -139,6 +140,10 @@ npm test                                        # format library tests
 npm run dev --workspace @sauce/editor           # editor at http://localhost:5173 (no Test in game)
 npm run tauri --workspace @sauce/editor -- dev  # desktop app with hot reload
 ```
+
+### Hidden features
+
+`apps/editor/src/features.ts` switches features on and off. `openFromLink` (open a level by pasting its shredsauce.com link) is off for now.
 
 ### Format library
 

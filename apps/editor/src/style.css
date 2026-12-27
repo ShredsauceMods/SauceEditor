@@ -146,7 +146,8 @@ body.editing #pivotSel { display: none; }
 @container (max-width: 520px) { .abtn { padding: 0 7px; font-size: 12px; } }
 #modeHint { position: absolute; left: 50%; bottom: 62px; transform: translateX(-50%); display: none; max-width: calc(100% - 20px); padding: 5px 10px; border-radius: var(--r); background: rgba(22,23,26,.9); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; pointer-events: none; }
 #welcome { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; background: var(--bg); z-index: 4; }
-.card { width: min(400px, 100%); display: flex; flex-direction: column; gap: 12px; }
+.card, #linkOpen { display: flex; flex-direction: column; gap: 12px; }
+.card { width: min(400px, 100%); }
 .card .muted { text-align: center; font-size: 12px; }
 .card input, .card button { --h: 36px; }
 .or { display: flex; align-items: center; gap: 12px; color: var(--muted); }
