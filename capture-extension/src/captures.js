@@ -31,6 +31,11 @@ async function download(bytes, filename) {
   }
 }
 
+async function networkLog() {
+  const { traffic = [] } = await chrome.storage.local.get("traffic");
+  return enc.encode(JSON.stringify({ toolVersion: chrome.runtime.getManifest().version, traffic }, null, 2));
+}
+
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -47,7 +52,7 @@ async function render() {
   const list = $("#list");
   list.textContent = "";
   if (!caps.length) {
-    list.append(el("p", { class: "muted" }, "No captures yet. Save one of your levels in Shredsauce and it will appear here."));
+    list.append(el("p", { class: "muted" }, "No captures yet."));
   }
   for (const c of caps) {
     const blobs = await getBlobs(c.id);
@@ -58,21 +63,19 @@ async function render() {
     const s = c.summary || {};
     const valid = s.ok ? el("span", { class: "tag ok" }, "format recognized")
                        : el("span", { class: "tag warn", title: s.error || "" }, "format not recognized");
-    const state = c.kind === "save" ? el("span", { class: "tag" }, c.isPublished === "true" ? "published" : "draft") : null;
+    const state = c.kind === "save" ? el("span", { class: "tag" }, c.isPublished === "true" ? "public" : "private") : null;
 
     const facts = [
       new Date(c.capturedAt).toLocaleString(),
-      c.urlid && `urlid ${c.urlid}`,
+      c.urlid && `level ID ${c.urlid}`,
       fmtBytes(c.levelDataBytes),
       s.ok && `${s.objectCount} objects`,
-      s.heightmap && `terrain ${s.heightmap.join("×")}`,
+      s.heightmap && `terrain ${s.heightmap.join("x")}`,
       s.version != null && `format v${s.version}`,
-      c.levelType !== undefined && c.levelType !== "" && `levelType ${c.levelType}`,
-      `sha ${c.levelDataSha256.slice(0, 8)}`,
-    ].filter(Boolean).join(" · ");
+    ].filter(Boolean).join(" | ");
 
     let t;
-    const note = el("textarea", { placeholder: c.kind === "save" ? "What did you change before this save?" : "Notes about this level download" });
+    const note = el("textarea", { placeholder: c.kind === "save" ? "What did you change?" : "Note" });
     note.value = c.note || "";
     note.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => updateCapture(c.id, { note: note.value }), 400); });
 
@@ -82,7 +85,7 @@ async function render() {
       finally { dl.disabled = false; }
     } }, "Download");
     const del = el("button", { class: "danger", onclick: async () => {
-      if (!confirm(`Delete capture “${c.title || c.urlid}”? This can't be undone.`)) return;
+      if (!confirm(`Delete "${c.title || c.urlid}"? This can't be undone.`)) return;
       await deleteCapture(c.id); render();
     } }, "Delete");
 
@@ -97,7 +100,7 @@ async function render() {
 
   const { ownedUrlids = [] } = await chrome.storage.local.get("ownedUrlids");
   $("#owned").textContent = ownedUrlids.length
-    ? `Your levels (only these can be captured when loaded): ${ownedUrlids.length} known${(await chrome.storage.local.get("ownedFromServer")).ownedFromServer ? ", from the game's own list" : ""}`
+    ? `Found ${ownedUrlids.length} of your levels. Only your levels are captured.`
     : "";
   renderTraffic();
 }
@@ -106,7 +109,7 @@ async function renderTraffic() {
   const { traffic = [] } = await chrome.storage.local.get("traffic");
   const box = $("#traffic");
   box.textContent = "";
-  if (!traffic.length) { box.append(el("p", { class: "muted" }, "Empty.")); return; }
+  if (!traffic.length) { box.append(el("p", { class: "muted" }, "No requests yet.")); return; }
   const table = el("table", {}, el("tr", {}, ...["Time", "Method", "URL", "Status", "Sent", "Received", "Fields", "Result"].map((h) => el("th", {}, h))));
   for (const r of traffic.slice().reverse()) {
     table.append(el("tr", {},
@@ -121,15 +124,12 @@ $("#dlAll").addEventListener("click", async () => {
   const caps = await listCaptures();
   const files = [];
   for (const c of caps) files.push(...(await filesFor(c, folderName(c) + "/")));
-  const { traffic = [] } = await chrome.storage.local.get("traffic");
-  files.push({ name: "network-log.json", data: enc.encode(JSON.stringify({ toolVersion: chrome.runtime.getManifest().version, traffic }, null, 2)) });
+  files.push({ name: "network-log.json", data: await networkLog() });
   await download(buildZip(files), `all-captures_${stamp(new Date().toISOString())}.zip`);
 });
 
 $("#dlTraffic").addEventListener("click", async () => {
-  const { traffic = [] } = await chrome.storage.local.get("traffic");
-  const bytes = enc.encode(JSON.stringify({ toolVersion: chrome.runtime.getManifest().version, traffic }, null, 2));
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/json" }));
+  const url = URL.createObjectURL(new Blob([await networkLog()], { type: "application/json" }));
   await chrome.downloads.download({ url, filename: `shredsauce-captures/network-log_${stamp(new Date().toISOString())}.json`, saveAs: false });
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 });
@@ -140,7 +140,7 @@ const paused = $("#paused");
 chrome.storage.local.get("paused").then(({ paused: p }) => { paused.checked = !!p; });
 paused.addEventListener("change", () => chrome.storage.local.set({ paused: paused.checked }));
 
-// Refresh when a new capture lands (badge/log updates arrive via storage).
+// A new capture also writes to the network log, so watch that. Don't redraw while a note is being typed.
 let rt;
 chrome.storage.onChanged.addListener((ch) => {
   if (!("traffic" in ch) && !("ownedUrlids" in ch)) return;
@@ -159,8 +159,8 @@ async function renderSlot() {
   const { ownedUrlids = [], ownedTitles = {}, testSlot = {} } = await chrome.storage.local.get(["ownedUrlids", "ownedTitles", "testSlot"]);
   const current = testSlot.urlid || "";
   slotLevel.textContent = "";
-  slotLevel.add(new Option(ownedUrlids.length ? "Choose a level…" : "Open Shredsauce and sign in first…", ""));
-  for (const id of ownedUrlids) slotLevel.add(new Option(`${ownedTitles[id] || "(untitled)"} · ${id}`, id));
+  slotLevel.add(new Option(ownedUrlids.length ? "Choose a level" : "Open Shredsauce and sign in first", ""));
+  for (const id of ownedUrlids) slotLevel.add(new Option(`${ownedTitles[id] || "(untitled)"} (${id})`, id));
   slotLevel.value = ownedUrlids.includes(current) ? current : "";
   slotOn.checked = !!testSlot.enabled && !!slotLevel.value;
   slotOn.disabled = !slotLevel.value;
@@ -179,11 +179,11 @@ async function pollEditor() {
     const s = await r.json();
     editorState.className = s.hasLevel ? "ok-dot" : "muted";
     editorState.textContent = s.hasLevel
-      ? `Sauce Editor connected · test level “${s.title || "untitled"}” (${(s.bytes / 1048576).toFixed(2)} MB, sent #${s.levelVersion})`
-      : "Sauce Editor connected · click Test in game there to send a level";
+      ? `Sauce Editor connected. Test level: "${s.title || "untitled"}" (${(s.bytes / 1048576).toFixed(2)} MB, sent #${s.levelVersion})`
+      : "Sauce Editor connected. Press Test in game there to send a level.";
   } catch {
     editorState.className = "bad-dot";
-    editorState.textContent = "Sauce Editor isn't running";
+    editorState.textContent = "Sauce Editor isn't running.";
   }
 }
 setInterval(pollEditor, 3000);

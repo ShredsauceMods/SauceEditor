@@ -40,7 +40,7 @@ export class History {
   }
 }
 
-export function copyTerrain(t: TerrainSnap): TerrainSnap {
+function copyTerrain(t: TerrainSnap): TerrainSnap {
   return { heights: t.heights ? new Float32Array(t.heights) : undefined, weights: t.weights ? new Float32Array(t.weights) : undefined };
 }
 

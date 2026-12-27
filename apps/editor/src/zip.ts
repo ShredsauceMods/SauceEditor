@@ -3,7 +3,7 @@ export async function readZip(buf: Uint8Array): Promise<Map<string, Uint8Array>>
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
-  if (eocd < 0) throw new Error("This doesn't look like a zip file.");
+  if (eocd < 0) throw new Error("Not a zip file.");
   const n = dv.getUint16(eocd + 10, true);
   let p = dv.getUint32(eocd + 16, true);
   const files = new Map<string, Uint8Array>();

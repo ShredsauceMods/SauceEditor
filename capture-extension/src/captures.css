@@ -35,5 +35,6 @@ h2.caps { margin-top: 22px; }
 .slot p { margin: 0 0 10px; }
 .slotrow { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
 .slotrow select { font: inherit; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); max-width: 320px; }
-.ok-dot::before { content: "●"; color: #2b8a3e; margin-right: 6px; }
-.bad-dot::before { content: "●"; color: #c92a2a; margin-right: 6px; }
+.ok-dot::before, .bad-dot::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.ok-dot::before { background: #2b8a3e; }
+.bad-dot::before { background: #c92a2a; }

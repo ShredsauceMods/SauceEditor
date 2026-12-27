@@ -17,22 +17,22 @@
   <button id="btnUndo" title="Undo (Ctrl+Z)">Undo</button>
   <button id="btnRedo" title="Redo (Ctrl+Shift+Z / Ctrl+Y)">Redo</button>
   <div class="menu">
-    <button id="btnEdit">Edit ▾</button>
+    <button id="btnEdit">Edit<i data-icon="down" data-size="14"></i></button>
     <div class="menulist" id="editMenu"></div>
   </div>
   <span class="sep"></span>
   <span class="split">
-    <button id="btnTest" class="accent" title="Send this level to your test slot">Test in game</button><button id="btnTestMenu" class="accent" title="Where to start the test ride">▾</button>
+    <button id="btnTest" class="accent" >Test in game</button><button id="btnTestMenu" class="accent" title="Choose where the ride starts" aria-label="Choose where the ride starts"><i data-icon="down" data-size="14"></i></button>
   </span>
   <span id="fileName" class="muted"></span>
   <span class="grow"></span>
   <span id="stats" class="muted"></span>
-  <select id="keymap" title="Keyboard and mouse layout">
-    <option value="shredsauce">Shredsauce layout</option>
-    <option value="blender">Blender keys</option>
-    <option value="unity">Unity keys</option>
+  <select id="keymap" title="Controls">
+    <option value="shredsauce">Shredsauce</option>
+    <option value="blender">Blender</option>
+    <option value="unity">Unity</option>
   </select>
-  <button id="btnSettings" title="Settings: shortcuts, camera speed and sensitivity, interface">⚙ Settings</button>
+  <button id="btnSettings"><i data-icon="settings"></i>Settings</button>
 </header>
 
 <aside id="palette">
@@ -41,11 +41,11 @@
     <button data-tab="outliner">Outliner</button>
   </div>
   <div class="tabpane on" data-pane="objects">
-    <input id="paletteFilter" placeholder="Search objects…" spellcheck="false">
+    <input id="paletteFilter" placeholder="Search" spellcheck="false">
     <div id="paletteList"></div>
   </div>
   <div class="tabpane" data-pane="outliner">
-    <input id="outlinerFilter" placeholder="Search by name or id…" spellcheck="false">
+    <input id="outlinerFilter" placeholder="Search name or ID" spellcheck="false">
     <div id="outlinerList"></div>
   </div>
 </aside>
@@ -54,35 +54,35 @@
   <canvas id="canvas"></canvas>
   <div id="vpbar">
     <div class="seg" id="modeSeg">
-      <button data-mode="object" title="Object mode: move, rotate, scale whole objects (Tab switches)"><i data-icon="object"></i>Object</button>
-      <button data-mode="edit" title="Edit mode: reshape the selected blocks by their edges and faces (Tab switches)"><i data-icon="edit"></i>Edit</button>
+      <button data-mode="object" title="Move, rotate and scale objects (Tab)"><i data-icon="object"></i>Object</button>
+      <button data-mode="edit" title="Reshape blocks by their edges and faces (Tab)"><i data-icon="edit"></i>Edit</button>
     </div>
-    <div class="seg" id="selSeg" title="What you click in edit mode">
+    <div class="seg" id="selSeg">
       <button data-sel="edge" title="Edges (2)"><i data-icon="edge"></i>Edges</button>
       <button data-sel="face" title="Faces (3)"><i data-icon="face"></i>Faces</button>
     </div>
-    <label class="inc" id="precisionWrap" title="Edit mode: how far a block may stick out at sharp corners when the shape is turned into blocks. Smaller = more exact but more blocks.">Precision<input id="precision" type="number" step="0.01" min="0.005"></label>
+    <label class="inc" id="precisionWrap" title="How far blocks can stick out at sharp corners. Lower is more exact but uses more blocks.">Precision<input id="precision" type="number" step="0.01" min="0.005"></label>
     <span class="vsep"></span>
-    <select id="orientSel" title="Transform orientation">
+    <select id="orientSel" title="Axes">
       <option value="global">Global</option>
       <option value="local">Local</option>
     </select>
-    <select id="pivotSel" title="Pivot: rotate/scale around the selection's middle, each object around itself, or a corner/edge you pick (Set pivot)">
+    <select id="pivotSel" title="Rotate and scale around">
       <option value="median">Median</option>
       <option value="individual">Individual</option>
       <option value="point">Picked point</option>
     </select>
     <span class="vsep"></span>
-    <button id="snapBtn" class="tog" title="Snapping on/off (hold Ctrl to flip it while moving)">Snap</button>
-    <select id="snapMode" title="Grid: fixed steps · Corners: corners, edges and faces of other objects · Surface: onto whatever is under the cursor">
+    <button id="snapBtn" class="tog" title="Snapping (hold Ctrl to flip)">Snap</button>
+    <select id="snapMode" title="Snap to">
       <option value="grid">Grid</option>
       <option value="points">Corners</option>
       <option value="surface">Surface</option>
     </select>
-    <label class="inc" title="Move step (units)">↔<input id="snapMove" type="number" step="any" min="0"></label>
-    <label class="inc" title="Rotate step (degrees)">⟳<input id="snapRot" type="number" step="any" min="0"></label>
-    <label class="inc" title="Scale step">⤢<input id="snapScale" type="number" step="any" min="0"></label>
-    <label class="chk" title="Surface snap: tilt objects to the surface"><input id="snapAlign" type="checkbox"> Align</label>
+    <label class="inc" title="Move step"><i data-icon="stepMove" data-size="14"></i><input id="snapMove" type="number" step="any" min="0"></label>
+    <label class="inc" title="Rotate step (degrees)"><i data-icon="stepRotate" data-size="14"></i><input id="snapRot" type="number" step="any" min="0"></label>
+    <label class="inc" title="Scale step"><i data-icon="scale" data-size="14"></i><input id="snapScale" type="number" step="any" min="0"></label>
+    <label class="chk" title="Tilt objects to match the surface"><input id="snapAlign" type="checkbox"> Align</label>
     <span class="vsep"></span>
     <button id="wireBtn" class="tog" title="Wireframe (Shift+Z)">Wire</button>
   </div>
@@ -91,17 +91,16 @@
   <div id="viewWidget"></div>
   <div id="dropHint" class="overlay">
     <h2>Open a Shredsauce level</h2>
-    <p>Drop a capture <b>.zip</b> or <b>levelData.bin</b> here, or click <b>Open</b>.</p>
-    <p class="muted">Middle mouse: orbit · Shift+middle: pan · Wheel: zoom · Right mouse + WASD: fly · Alt+left: orbit (trackpads)</p>
+    <p>Drop a <b>.zip</b> or <b>.bin</b> here, or click <b>Open</b>.</p>
   </div>
   <div id="modeHint"></div>
 </main>
 
 <aside id="props">
   <div class="tabs" id="rtabs">
-    <button data-rtab="terrain" title="Shape and paint the ground">Terrain</button>
-    <button data-rtab="features" class="on" title="Objects: place, move, reshape">Features</button>
-    <button data-rtab="level" title="Level info, test, settings">Level</button>
+    <button data-rtab="terrain">Terrain</button>
+    <button data-rtab="features" class="on">Features</button>
+    <button data-rtab="level">Level</button>
   </div>
   <div class="rpane on" data-rpane="features">
     <section>
@@ -114,7 +113,7 @@
     </section>
   </div>
   <div class="rpane" data-rpane="terrain">
-    <div id="terrainBody" class="muted">Open a level first</div>
+    <div id="terrainBody" class="muted">No level open</div>
   </div>
   <div class="rpane" data-rpane="level">
     <section>

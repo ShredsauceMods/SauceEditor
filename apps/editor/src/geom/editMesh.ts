@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { convexHull, clipPoints, centroidOf, polyCentroid, pointInFace, volumeOf, orderFace, tolFor, type HFace } from "./hull";
+import { convexHull, clipPoints, polyCentroid, pointInFace, volumeOf, orderFace, tolFor, type HFace } from "./hull";
 
 /**
  * The shape being edited in edit mode: convex "cells" that share corner points.
@@ -29,8 +29,6 @@ export class EditMesh {
   cells: Cell[] = [];
   faces: MFace[] = [];
   edges: MEdge[] = [];
-  /** All hull faces per cell (including hidden ones), indices are global vertex ids. */
-  cellFaces: HFace[][] = [];
   hiddenFaces: MFace[] = [];
   weldTol = 1e-4;
   /** While an operation is being dragged, keep point numbers stable (no merging or tidying). */
@@ -64,7 +62,6 @@ export class EditMesh {
   /** Recompute hulls, visible faces and edges. Call after any change. */
   rebuild(): void {
     this.weld();
-    this.cellFaces = [];
     const all: MFace[] = [];
     this.cells.forEach((c, ci) => {
       const pts = c.v.map((i) => this.verts[i]!);
@@ -73,7 +70,6 @@ export class EditMesh {
       // Drop points that ended up inside the cell (not corners any more).
       const used = new Set(g.flatMap((f) => f.idx));
       if (!this.frozen && used.size >= 4) c.v = c.v.filter((i) => used.has(i));
-      this.cellFaces.push(g);
       for (const f of g) all.push({ key: faceKey(f.idx), cell: ci, n: f.n, d: f.d, idx: f.idx });
     });
     // A face is hidden if it lies flat against a face of another cell that covers it.
@@ -82,8 +78,7 @@ export class EditMesh {
     for (const f of all) {
       for (const g of all) {
         if (g.cell === f.cell || f.n.dot(g.n) > -1 + 1e-5 || Math.abs(f.d + g.d) > tol) continue;
-        const gh: HFace = { n: g.n, d: g.d, idx: g.idx };
-        if (f.idx.every((i) => pointInFace(this.verts, gh, this.verts[i]!, tol))) { hidden.add(f); break; }
+        if (f.idx.every((i) => pointInFace(this.verts, g, this.verts[i]!, tol))) { hidden.add(f); break; }
       }
     }
     this.faces = all.filter((f) => !hidden.has(f));
@@ -242,18 +237,6 @@ export class EditMesh {
     return seen;
   }
 
-  /** Cut off everything beyond the plane (keep n·x ≤ d) from the given cells. */
-  trim(cells: number[], n: V, d: number): void {
-    const set = new Set(cells);
-    this.cells = this.cells.map((c, ci) => {
-      if (!set.has(ci)) return c;
-      const pts = c.v.map((i) => this.verts[i]!);
-      const part = clipPoints(pts, this.localFaces(ci), n, d);
-      if (!part) return null;
-      return { ...c, v: [...new Set(part.map((p) => this.addVertex(p)))], dirty: true };
-    }).filter((c): c is Cell => !!c);
-  }
-
   /** Hull faces of a cell with indices local to the cell's own point list. */
   localFaces(ci: number): HFace[] {
     const c = this.cells[ci]!;
@@ -359,9 +342,6 @@ export class EditMesh {
     walk(start, start.b);
     return [...out];
   }
-
-  /** Bounding info for the whole shape. */
-  center(): V { return centroidOf(this.verts); }
 }
 
 /** Shrink a convex polygon (in its plane) by moving every edge inward by `w`. */

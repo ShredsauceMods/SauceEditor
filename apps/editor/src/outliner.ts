@@ -1,4 +1,5 @@
 import type { Level } from "@sauce/format";
+import { icon } from "./icons";
 import { displayName } from "./models";
 import type { LevelView } from "./levelView";
 
@@ -56,10 +57,11 @@ export class Outliner {
       const allLocked = ids.every((id) => view.locked.has(id));
       const isOpen = this.open.has(prefab) || (this.filter !== "" && idx.length <= 50);
       const head = row(
-        `${isOpen ? "▾" : "▸"} ${displayName(prefab)}`, `${idx.length}`, allHidden, allLocked,
+        displayName(prefab), `${idx.length}`, allHidden, allLocked,
         idx.some((i) => this.selected.has(i)) ? "partial" : "",
       );
       head.classList.add("ohead");
+      head.querySelector(".oname")!.insertAdjacentHTML("afterbegin", icon(isOpen ? "down" : "right", 13));
       head.querySelector(".oname")!.addEventListener("click", (e) => {
         const me = e as MouseEvent;
         if (me.shiftKey || me.ctrlKey || me.metaKey) { this.actions.select(idx, me.ctrlKey || me.metaKey ? "toggle" : "add"); return; }
@@ -73,7 +75,7 @@ export class Outliner {
       if (!isOpen) continue;
       for (const i of idx.slice(0, ROW_LIMIT)) {
         const o = level.objects[i]!;
-        const r = row(`${displayName(o.prefab)}`, `#${o.id}`, view.hidden.has(o.id), view.locked.has(o.id), this.selected.has(i) ? "sel" : "");
+        const r = row(displayName(o.prefab), `#${o.id}`, view.hidden.has(o.id), view.locked.has(o.id), this.selected.has(i) ? "sel" : "");
         r.classList.add("oitem");
         r.querySelector(".oname")!.addEventListener("click", (e) => {
           const me = e as MouseEvent;
@@ -87,11 +89,11 @@ export class Outliner {
       if (idx.length > ROW_LIMIT) {
         const more = document.createElement("div");
         more.className = "muted pad";
-        more.textContent = `…and ${idx.length - ROW_LIMIT} more. Search to narrow it down.`;
+        more.textContent = `${idx.length - ROW_LIMIT} more. Search to find them.`;
         this.root.append(more);
       }
     }
-    if (!sorted.length) this.root.innerHTML = `<p class="muted pad">Nothing matches.</p>`;
+    if (!sorted.length) this.root.innerHTML = `<p class="muted pad">No matches</p>`;
   }
 }
 
@@ -99,8 +101,8 @@ function row(name: string, meta: string, hidden: boolean, locked: boolean, state
   const r = document.createElement("div");
   r.className = `orow ${state}`;
   r.innerHTML = `<span class="oname"></span><span class="ometa"></span>` +
-    `<button class="oeye ${hidden ? "off" : ""}" title="${hidden ? "Show" : "Hide"}">${hidden ? "◌" : "◉"}</button>` +
-    `<button class="olock ${locked ? "on" : ""}" title="${locked ? "Unlock" : "Lock (can't be selected)"}">${locked ? "🔒" : "·"}</button>`;
+    `<button class="oeye ${hidden ? "off" : ""}" title="${hidden ? "Show" : "Hide"}">${icon(hidden ? "eyeOff" : "eye", 13)}</button>` +
+    `<button class="olock ${locked ? "on" : ""}" title="${locked ? "Unlock" : "Lock"}">${icon(locked ? "lock" : "unlock", 13)}</button>`;
   r.querySelector(".oname")!.textContent = name;
   r.querySelector(".ometa")!.textContent = meta;
   return r;
