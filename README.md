@@ -21,8 +21,9 @@ Download from **Releases > Latest build**.
 
 ## Open a level
 
-- **From a link:** paste a `shredsauce.com/level/...` link. This works for any level people can open without signing in.
-- **From a file:** save your level in the Shredsauce editor, click the helper's icon, then **Download** on that capture. Open the zip in Sauce Editor or drag it onto the window. Use this for private levels.
+1. Save your level in the Shredsauce editor. The helper captures it within a few seconds.
+2. Click the helper's icon, then **Download** on that capture.
+3. Click **Choose a file** in Sauce Editor and pick the zip, or drag it onto the window.
 
 ## Test in game
 
@@ -146,6 +147,10 @@ The editor also runs as a website, with Test in game working through the helper 
 
 1. Add the site's address to the `editor-bridge.js` entry in `capture-extension/manifest.json`, e.g. `"https://example.com/editor/*"`. Until then the helper only answers `localhost:5173`.
 2. Run `npm run build --workspace @sauce/editor` and upload `apps/editor/dist` to any static host. The helper is included as `SauceEditor-extension.zip`.
+
+### Hidden features
+
+`apps/editor/src/features.ts` switches features on and off. `openFromLink` (open a level by pasting its shredsauce.com link) is off for now.
 
 ### Format library
 

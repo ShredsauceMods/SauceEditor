@@ -45,6 +45,7 @@ import type { BoxOut } from "./geom/decompose";
 import { generate, profile, GEN_DEFAULTS, type GenKind, type GenParams } from "./geom/generators";
 import { icon, type IconName } from "./icons";
 import { renderActionBar, openMenu, openMenuFor, openPopover, closeMenu, closePopover, type Action, type Items } from "./ui";
+import { FEATURES } from "./features";
 import { fetchLevel, levelId, levelPage } from "./levelLink";
 import { openHelperSetup } from "./helper";
 import { TERRAIN_HALF } from "./coords";
@@ -1546,7 +1547,7 @@ $("btnEdit").addEventListener("click", (e) => {
   ]);
 });
 $("btnFile").addEventListener("click", (e) => openMenuFor(e.currentTarget as HTMLElement, [
-  { label: "Open from link", run: openLinkDialog }, { label: "Open file", keys: "Ctrl+O", run: doOpen },
+  ...(FEATURES.openFromLink ? [{ label: "Open from link", run: openLinkDialog }] : []), { label: "Open file", keys: "Ctrl+O", run: doOpen },
   ...(level ? ["-", { label: "Save", keys: "Ctrl+S", run: () => doSave(false) }, { label: "Save as", keys: "Ctrl+Shift+S", run: () => doSave(true) }] as Items : []),
 ]));
 
@@ -2747,7 +2748,10 @@ $("btnRedo").onclick = () => undo(true);
 $("btnTest").onclick = () => doTest();
 $("btnTestMenu").onclick = (e) => testMenu(e.currentTarget as HTMLElement);
 $("btnBrowse").onclick = doOpen;
-linkForm($<HTMLFormElement>("linkForm"));
+$("linkOpen").hidden = !FEATURES.openFromLink;
+$("btnBrowse").classList.toggle("accent", !FEATURES.openFromLink); // the main way in when there's no link box
+if (FEATURES.openFromLink) linkForm($<HTMLFormElement>("linkForm"));
+else $("linkForm").onsubmit = (e) => e.preventDefault();
 syncTestButton();
 window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 
