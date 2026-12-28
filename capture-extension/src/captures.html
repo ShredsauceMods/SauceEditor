@@ -10,34 +10,32 @@
   <h1>Sauce Editor Helper</h1>
   <div class="bar">
     <label class="toggle"><input type="checkbox" id="paused"> Pause capturing</label>
-    <button id="dlAll">Download all (with network log)</button>
-    <button id="dlTraffic" class="ghost">Export network log</button>
-    <button id="clearTraffic" class="ghost">Clear network log</button>
+    <button id="dlAll">Download all</button>
   </div>
 </header>
 
 <section class="slot">
   <h2>Test slot</h2>
-  <p class="muted">Pick one of your levels to test in. While the test slot is on, opening that level in Shredsauce plays the last level you sent with <b>Test in game</b>. Only you see it, and nothing is uploaded. To keep the test version, save it in the game's editor.</p>
+  <p class="muted">Pick one of your levels. While this is on, opening it in Shredsauce plays what you sent with <b>Test in game</b>. Only you see it.</p>
   <div class="slotrow">
-    <label>Level <select id="slotLevel"><option value="">Open Shredsauce and sign in first</option></select></label>
+    <label>Level <select id="slotLevel"><option value="">Sign in to Shredsauce first</option></select></label>
     <label class="toggle"><input type="checkbox" id="slotOn"> Use test slot</label>
-    <label class="toggle"><input type="checkbox" id="slotForward"> Bring the game forward on Test</label>
-    <span id="editorState" class="muted">Checking for Sauce Editor...</span>
+    <label class="toggle"><input type="checkbox" id="slotForward"> Switch to the game on Test</label>
+    <span id="editorState" class="muted"></span>
   </div>
 </section>
 
-<h2 class="caps">Captures</h2>
+<h2 class="caps">Your levels</h2>
 <section class="help">
-  Open one of your levels in the Shredsauce editor and save it. It shows up here within a few seconds.
-  <br><b>Never stored:</b> your API key, password, cookies, account ID, or other people's levels.
+  Save one of your levels in Shredsauce and it appears here. Click <b>Download</b>, then open the file in Sauce Editor.
+  <br>Your API key, account ID, cookies and password are never stored.
 </section>
 
-<p id="owned" class="muted"></p>
-<main id="list"><p class="muted">Loading...</p></main>
+<main id="list"><p class="muted">Loading…</p></main>
 
 <details id="trafficBox">
-  <summary>Network log (last 500 game requests, redacted)</summary>
+  <summary>Network log</summary>
+  <p><button id="dlTraffic" class="ghost">Export</button> <button id="clearTraffic" class="ghost">Clear</button></p>
   <div id="traffic"></div>
 </details>
 

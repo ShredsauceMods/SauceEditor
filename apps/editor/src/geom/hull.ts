@@ -22,7 +22,7 @@ export function tolFor(pts: V[]): number {
 }
 
 /** Indices of the points that are corners of the convex hull (fast pre-pass for big point sets). */
-function extremePoints(pts: V[]): number[] {
+export function extremePoints(pts: V[]): number[] {
   if (pts.length <= 24) return pts.map((_, i) => i);
   try {
     const h = new ConvexHull().setFromPoints(pts);
@@ -68,6 +68,7 @@ export function convexHull(pts: V[], tol = tolFor(pts)): HFace[] {
         else if (min >= -tol) { nn = n.clone().negate(); d = -d; }
         else continue;
         if (faces.some((f) => f.n.dot(nn) > 1 - 1e-7 && Math.abs(f.d - d) < tol * 4)) continue;
+        // Recompute a better plane from all points on it later; collect points now.
         const on: number[] = [];
         for (const c of cand) if (Math.abs(nn.dot(pts[c]!) - d) <= tol * 4) on.push(c);
         faces.push({ n: nn, d, idx: on });
@@ -76,7 +77,48 @@ export function convexHull(pts: V[], tol = tolFor(pts)): HFace[] {
   }
   // Order each face's points CCW around its normal and drop points in the middle of edges.
   for (const f of faces) f.idx = orderFace(pts, f.idx, f.n, tol);
-  return faces.filter((f) => f.idx.length >= 3);
+  const out = faces.filter((f) => f.idx.length >= 3);
+  // Nearly flat neighbours can confuse the tests above and leave a gap. Then build it the sturdy way.
+  return out.length < 4 || isClosed(out) ? out : sturdyHull(pts, tol) ?? out;
+}
+
+/** Does every edge have exactly one face on each side? */
+export function isClosed(faces: HFace[]): boolean {
+  const seen = new Set<string>();
+  for (const f of faces) for (let k = 0; k < f.idx.length; k++) {
+    const e = `${f.idx[k]},${f.idx[(k + 1) % f.idx.length]}`;
+    if (seen.has(e)) return false;
+    seen.add(e);
+  }
+  for (const e of seen) { const [a, b] = e.split(","); if (!seen.has(`${b},${a}`)) return false; }
+  return true;
+}
+
+/** Hull from triangles that are only merged across a shared edge, so it can't come apart. */
+function sturdyHull(pts: V[], tol: number): HFace[] | null {
+  try {
+    const h = new ConvexHull(); h.tolerance = tol; h.setFromPoints(pts);
+    const index = new Map(pts.map((p, i) => [p, i] as const));
+    let faces: HFace[] = h.faces.map((f) => {
+      const idx: number[] = []; let e = f.edge;
+      do { idx.push(index.get(e.tail()!.point)!); e = e.next; } while (e !== f.edge);
+      return { n: f.normal.clone(), d: f.constant, idx };
+    });
+    for (let again = true; again;) {
+      again = false;
+      merging: for (let i = 0; i < faces.length; i++) for (let j = i + 1; j < faces.length; j++) {
+        const a = faces[i]!, b = faces[j]!, k = a.idx.findIndex((x, q) => { const m = b.idx.indexOf(a.idx[(q + 1) % a.idx.length]!); return m >= 0 && b.idx[(m + 1) % b.idx.length] === x; });
+        if (k < 0) continue;
+        const big = a.idx.length >= b.idx.length ? a : b, small = big === a ? b : a;
+        if (!small.idx.every((q) => Math.abs(big.n.dot(pts[q]!) - big.d) <= tol * 4)) continue;
+        const u = a.idx[k]!, v = a.idx[(k + 1) % a.idx.length]!, from = (l: number[], x: number) => { const m = l.indexOf(x); return [...l.slice(m), ...l.slice(0, m)]; };
+        const loop = [...from(a.idx, v), ...from(b.idx, u).slice(1, -1)]; // around a from v to u, then around b back to v
+        if (new Set(loop).size !== loop.length) continue;
+        faces[i] = { n: big.n, d: big.d, idx: loop }; faces.splice(j, 1); again = true; break merging;
+      }
+    }
+    return faces.length >= 4 && isClosed(faces) ? faces : null;
+  } catch { return null; }
 }
 
 /** 2D convex hull (CCW around n) of points on a plane, as indices. */
@@ -118,7 +160,7 @@ export function planeBasis(n: V): { t1: V; t2: V } {
 }
 
 /** Unique edges (index pairs) of a hull. */
-function hullEdges(faces: HFace[]): [number, number][] {
+export function hullEdges(faces: HFace[]): [number, number][] {
   const seen = new Set<string>();
   const out: [number, number][] = [];
   for (const f of faces) {
@@ -194,3 +236,9 @@ export function pointInFace(pts: V[], f: HFace, p: V, tol: number): boolean {
   }
   return true;
 }
+
+/**
+ * Remove tiny facets from a convex shape: any face that could be dropped while the shape grows by
+ * at most `tol` is dropped (the shape becomes the intersection of the remaining face planes).
+ * Undoes the 2 cm pull-backs and similar slivers when blocks are turned back into an editable shape.
+ */

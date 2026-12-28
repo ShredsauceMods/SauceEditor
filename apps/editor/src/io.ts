@@ -1,18 +1,28 @@
 import { readZip } from "./zip";
 
-// Opening and saving files. Inside the desktop app this uses native dialogs (Tauri);
-// in a plain browser (development) it falls back to a file picker and downloads.
+// Opening and saving files. Chrome and Edge have real file windows, so Save writes back to the file
+// you opened. Other browsers get a file picker and downloads.
 
-export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+interface FileHandle { name: string; getFile(): Promise<File>; createWritable(): Promise<{ write(b: Uint8Array): Promise<void>; close(): Promise<void> }> }
+type PickType = { description: string; accept: Record<string, string[]> };
+interface Pickers {
+  showOpenFilePicker?: (o: { types: PickType[] }) => Promise<FileHandle[]>;
+  showSaveFilePicker?: (o: { suggestedName: string; types: PickType[] }) => Promise<FileHandle>;
+}
+const pickers = (): Pickers => window as unknown as Pickers;
+const types = (f: { name: string; extensions: string[] }): PickType[] => [{ description: f.name, accept: { "application/octet-stream": f.extensions.map((e) => `.${e}`) } }];
+const cancelled = (e: unknown) => (e as DOMException)?.name === "AbortError";
+/** Files opened or saved on the website, by name, so Save can write to them again. */
+const handles = new Map<string, FileHandle>();
 
 export interface OpenedFile { name: string; path: string | null; bytes: Uint8Array; meta: Record<string, unknown> | null }
 
 /** Reads a capture .zip and returns levelData.bin and meta.json. */
-async function readCaptureZip(buf: Uint8Array): Promise<{ level: Uint8Array; meta: Record<string, unknown> | null }> {
+export async function readCaptureZip(buf: Uint8Array): Promise<{ level: Uint8Array; meta: Record<string, unknown> | null }> {
   const files = await readZip(buf);
   const levels = [...files.keys()].filter((k) => k.endsWith("levelData.bin"));
-  if (levels.length === 0) throw new Error("No level (levelData.bin) in this zip.");
-  if (levels.length > 1) throw new Error(`This zip has ${levels.length} levels. Unzip it and open one of them.`);
+  if (levels.length === 0) throw new Error("No levelData.bin inside this zip.");
+  if (levels.length > 1) throw new Error(`This zip holds ${levels.length} levels. Unzip it and open one capture's zip or levelData.bin.`);
   const metaBytes = files.get(levels[0]!.replace(/levelData\.bin$/, "meta.json"));
   let meta: Record<string, unknown> | null = null;
   if (metaBytes) try { meta = JSON.parse(new TextDecoder().decode(metaBytes)); } catch {}
@@ -28,13 +38,13 @@ export async function fromBytes(name: string, path: string | null, bytes: Uint8A
 }
 
 export async function openDialog(): Promise<OpenedFile | null> {
-  if (isTauri) {
-    const { open } = await import("@tauri-apps/plugin-dialog");
-    const { readFile } = await import("@tauri-apps/plugin-fs");
-    const path = await open({ multiple: false, filters: [{ name: "Shredsauce level", extensions: ["zip", "bin"] }] });
-    if (!path || Array.isArray(path)) return null;
-    const bytes = await readFile(path);
-    return fromBytes(path.split(/[\\/]/).pop() ?? path, path, bytes);
+  if (pickers().showOpenFilePicker) {
+    try {
+      const [h] = await pickers().showOpenFilePicker!({ types: types({ name: "Shredsauce level", extensions: ["zip", "bin"] }) });
+      const f = await h!.getFile(), o = await fromBytes(f.name, f.name, new Uint8Array(await f.arrayBuffer()));
+      if (o.path) handles.set(o.path, h!);
+      return o;
+    } catch (e) { if (cancelled(e)) return null; if ((e as DOMException)?.name !== "SecurityError") throw e; }
   }
   const input = document.getElementById("fileInput") as HTMLInputElement;
   return new Promise((resolve) => {
@@ -48,34 +58,46 @@ export async function openDialog(): Promise<OpenedFile | null> {
   });
 }
 
-/** Saves bytes; returns the path written (desktop) or null (browser download / cancelled). */
-export async function saveBytes(bytes: Uint8Array, suggested: string, path: string | null, askForPath: boolean): Promise<string | null> {
-  if (isTauri) {
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const { writeFile } = await import("@tauri-apps/plugin-fs");
-    let target = path;
-    if (!target || askForPath) {
-      target = await save({ defaultPath: suggested, filters: [{ name: "Shredsauce level", extensions: ["bin"] }] });
-      if (!target) return null;
-    }
-    await writeFile(target, bytes);
-    return target;
+/** Saves bytes; returns the path or file name written, or null when cancelled. */
+export async function saveBytes(bytes: Uint8Array, suggested: string, path: string | null, askForPath: boolean, filter = { name: "Shredsauce level", extensions: ["bin"] }): Promise<string | null> {
+  if (pickers().showSaveFilePicker) {
+    try {
+      let h = path && !askForPath ? handles.get(path) : undefined;
+      h ??= await pickers().showSaveFilePicker!({ suggestedName: path && !askForPath ? path : suggested, types: types(filter) });
+      const w = await h.createWritable();
+      await w.write(bytes); await w.close();
+      handles.set(h.name, h);
+      return h.name;
+    } catch (e) { if (cancelled(e)) return null; if ((e as DOMException)?.name !== "SecurityError") throw e; }
   }
   const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "application/octet-stream" }));
   const a = document.createElement("a");
   a.href = url; a.download = suggested; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
-  return null;
+  return suggested;
 }
 
-/** Hands the level to the desktop app's local test-slot server. */
-export async function sendToTestSlot(bytes: Uint8Array, title: string): Promise<{ ok: boolean; message: string }> {
-  if (!isTauri) return { ok: false, message: "Test in game only works in the desktop app." };
-  const { invoke } = await import("@tauri-apps/api/core");
-  try {
-    await invoke("set_test_level", bytes, { headers: { "x-level-title": encodeURIComponent(title) } });
-    return { ok: true, message: "Sent. Open your test-slot level in Shredsauce." };
-  } catch (e) {
-    return { ok: false, message: `Couldn't send the level: ${String(e)}` };
-  }
+export interface TestResult { ok: boolean; message: string; /** The helper extension isn't there (or is too old). */ needsHelper?: boolean }
+
+/** Asks the helper extension something. Null when it doesn't answer. */
+function askHelper(msg: Record<string, unknown>, timeout: number): Promise<Record<string, unknown> | null> {
+  const id = Math.random().toString(36).slice(2);
+  return new Promise((resolve) => {
+    const done = (r: Record<string, unknown> | null) => { clearTimeout(t); removeEventListener("message", on); resolve(r); };
+    const on = (e: MessageEvent) => { if (e.source === window && e.data?.to === "sauce-editor" && e.data.id === id) done(e.data as Record<string, unknown>); };
+    const t = setTimeout(() => done(null), timeout);
+    addEventListener("message", on);
+    postMessage({ to: "sauce-helper", id, ...msg }, location.origin);
+  });
+}
+
+/** Hands the level to the helper extension, which plays it in the test slot. */
+export async function sendToTestSlot(bytes: Uint8Array, title: string): Promise<TestResult> {
+  const hi = await askHelper({ type: "hello" }, 1500);
+  if (hi?.stale) return { ok: false, message: "The helper was updated. Save, then reload this page." };
+  if (!hi?.ok) return { ok: false, needsHelper: true, message: "Test in game needs the helper extension" };
+  const r = await askHelper({ type: "test", title, level: bytes.slice().buffer }, 20000);
+  if (!r?.ok) return { ok: false, message: String(r?.message ?? "The helper didn't answer. Try again.") };
+  if (!r.slot) return { ok: true, message: "Sent. Now click the helper's icon and pick a test slot." };
+  return { ok: true, message: r.gameOpen ? "Sent. Reopen your test level from the game's level list." : "Sent. Open Shredsauce and your test level." };
 }

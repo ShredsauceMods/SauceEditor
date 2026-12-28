@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Sauce Editor Helper",
-  "version": "1.0.0",
-  "description": "Test Sauce Editor levels in Shredsauce and capture your own levels. Never stores your API key, password or cookies.",
+  "version": "1.2.0",
+  "description": "Companion to Sauce Editor: play your edits in Shredsauce through a test slot, and capture your own levels. Never stores your API key, password or cookies.",
   "minimum_chrome_version": "111",
   "permissions": [
     "storage",
@@ -10,8 +10,7 @@
     "downloads"
   ],
   "host_permissions": [
-    "https://shredsauce.com/*",
-    "http://127.0.0.1:47615/*"
+    "https://shredsauce.com/*"
   ],
   "background": {
     "service_worker": "src/background.js",
@@ -41,6 +40,16 @@
       ],
       "run_at": "document_start",
       "all_frames": true
+    },
+    {
+      "matches": [
+        "https://shredmods.github.io/SauceEditor/*",
+        "https://shredmods.github.io/sauceeditor/*"
+      ],
+      "js": [
+        "src/editor-bridge.js"
+      ],
+      "run_at": "document_start"
     }
   ],
   "commands": {

@@ -1,10 +1,9 @@
 import * as THREE from "three";
 import type { Level, LevelObject } from "@sauce/format";
-import { getModel, type PrefabModel } from "./models";
+import { getModel, boxOf, type PrefabModel } from "./models";
 import { toThreePos, toThreeQuat } from "./coords";
-import { BOX_EDGES } from "./snapping";
 
-interface Batch { model: PrefabModel; mesh: THREE.InstancedMesh; objects: number[] }
+interface Batch { prefab: string; model: PrefabModel; mesh: THREE.InstancedMesh; objects: number[] }
 
 const _m = new THREE.Matrix4();
 const _p = new THREE.Vector3();
@@ -18,6 +17,7 @@ export class LevelView {
   private batches = new Map<string, Batch>();
   private where: { batch: Batch; instance: number }[] = [];
   private selectionLines = new THREE.Group();
+  private building: Promise<void> | null = null;
   /** Object ids hidden in the viewport (editor-only; not saved in the level). */
   readonly hidden = new Set<number>();
   /** Object ids that can't be selected (editor-only). */
@@ -32,51 +32,60 @@ export class LevelView {
     this.selectionLines.name = "selection";
   }
 
+  /** Goes up whenever something drawn changes (shadows are only redone then). */
+  version = 0;
   get selectionGroup(): THREE.Group { return this.selectionLines; }
 
   /** Rebuild everything (after open, add, delete, duplicate, undo). */
   async rebuild(level: Level): Promise<void> {
-    const byPrefab = new Map<string, number[]>();
-    level.objects.forEach((o, i) => {
-      let list = byPrefab.get(o.prefab);
-      if (!list) byPrefab.set(o.prefab, (list = []));
-      list.push(i);
-    });
-    const models = new Map<string, PrefabModel>();
-    await Promise.all([...byPrefab.keys()].map(async (p) => models.set(p, await getModel(p))));
-
-    for (const b of this.batches.values()) { this.group.remove(b.mesh); b.mesh.dispose(); }
-    this.batches.clear();
-    this.where = new Array(level.objects.length);
-
-    for (const [prefab, list] of byPrefab) {
-      const model = models.get(prefab)!;
-      const mesh = new THREE.InstancedMesh(model.geometry, model.material, list.length);
-      mesh.name = prefab;
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      const batch: Batch = { model, mesh, objects: list };
-      list.forEach((objIndex, inst) => {
-        this.where[objIndex] = { batch, instance: inst };
-        writeInstance(mesh, inst, level.objects[objIndex]!, this.gone);
+    this.last = level;
+    const run = async () => {
+      const byPrefab = new Map<string, number[]>();
+      level.objects.forEach((o, i) => {
+        let list = byPrefab.get(o.prefab);
+        if (!list) byPrefab.set(o.prefab, (list = []));
+        list.push(i);
       });
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      mesh.computeBoundingSphere();
-      (model.material as THREE.MeshStandardMaterial).wireframe = this.wire;
-      this.batches.set(prefab, batch);
-      this.group.add(mesh);
-    }
+      const models = new Map<string, PrefabModel>();
+      await Promise.all([...byPrefab.keys()].map(async (p) => models.set(p, await getModel(p))));
+
+      for (const b of this.batches.values()) { this.group.remove(b.mesh); b.mesh.dispose(); }
+      this.batches.clear();
+      this.where = new Array(level.objects.length);
+
+      for (const [prefab, list] of byPrefab) {
+        const model = models.get(prefab)!;
+        const mesh = new THREE.InstancedMesh(model.geometry, model.material, list.length);
+        mesh.name = prefab;
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        const batch: Batch = { prefab, model, mesh, objects: list };
+        list.forEach((objIndex, inst) => {
+          this.where[objIndex] = { batch, instance: inst };
+          writeInstance(mesh, inst, level.objects[objIndex]!, this.gone, this.mode !== "gray");
+        });
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        mesh.computeBoundingSphere();
+        this.dress(batch);
+        this.batches.set(prefab, batch);
+        this.group.add(mesh);
+      }
+      this.version++;
+    };
+    this.building = run();
+    await this.building;
   }
 
   /** Fast path after moving/rotating/scaling/recoloring existing objects. */
   update(level: Level, indices: Iterable<number>): void {
+    this.version++; this.last = level;
     const touched = new Set<Batch>();
     for (const i of indices) {
       const w = this.where[i];
       if (!w) continue;
-      writeInstance(w.batch.mesh, w.instance, level.objects[i]!, this.gone);
+      writeInstance(w.batch.mesh, w.instance, level.objects[i]!, this.gone, this.mode !== "gray");
       touched.add(w.batch);
     }
     for (const b of touched) {
@@ -110,15 +119,28 @@ export class LevelView {
 
   /** The model's own bounding box (before position/rotation/scale). */
   localBox(prefab: string): THREE.Box3 | null {
-    return this.batches.get(prefab)?.model.geometry.boundingBox ?? null;
+    return this.batches.get(prefab)?.model.geometry.boundingBox ?? boxOf(prefab);
   }
 
   isHidden(level: Level, i: number): boolean { return this.hidden.has(level.objects[i]?.id ?? NaN); }
   isLocked(level: Level, i: number): boolean { return this.locked.has(level.objects[i]?.id ?? NaN); }
 
-  setWireframe(on: boolean): void {
-    this.wire = on;
-    for (const b of this.batches.values()) (b.model.material as THREE.MeshStandardMaterial).wireframe = on;
+  private mode: "wire" | "gray" | "color" = "color";
+  private last: Level | null = null;
+  /** Outlines, plain gray, or the game's colors. */
+  setMode(mode: "wire" | "gray" | "color"): void {
+    const colors = (mode === "gray") !== (this.mode === "gray");
+    this.mode = mode; this.wire = mode === "wire"; this.version++;
+    for (const b of this.batches.values()) { if (colors) this.recolor(b); this.dress(b); }
+  }
+  private dress(b: Batch): void {
+    const m = (this.mode === "gray" ? grayOf(b.model) : b.model.material) as THREE.MeshStandardMaterial;
+    b.mesh.material = m; m.wireframe = this.wire;
+  }
+  private recolor(b: Batch): void {
+    if (this.mode === "gray") { b.mesh.instanceColor = null; return; }
+    if (this.last) b.objects.forEach((o, k) => writeColor(b.mesh, k, this.last!.objects[o]!));
+    if (b.mesh.instanceColor) b.mesh.instanceColor.needsUpdate = true;
   }
 
   /** World-space oriented box corners of an object (for highlight and box select). */
@@ -148,13 +170,14 @@ export class LevelView {
   showSelection(level: Level, selected: Set<number>, limit = 400): void {
     for (const c of this.selectionLines.children) (c as THREE.LineSegments).geometry.dispose();
     this.selectionLines.clear();
+    const EDGES = [[0, 1], [0, 2], [0, 4], [1, 3], [1, 5], [2, 3], [2, 6], [3, 7], [4, 5], [4, 6], [5, 7], [6, 7]] as const;
     const pts: number[] = [];
     let n = 0;
     for (const i of selected) {
       if (n++ >= limit) break;
       const c = this.corners(level, i);
       if (c.length !== 8) continue;
-      for (const [a, b] of BOX_EDGES) pts.push(c[a]!.x, c[a]!.y, c[a]!.z, c[b]!.x, c[b]!.y, c[b]!.z);
+      for (const [a, b] of EDGES) pts.push(c[a]!.x, c[a]!.y, c[a]!.z, c[b]!.x, c[b]!.y, c[b]!.z);
     }
     if (!pts.length) return;
     const g = new THREE.BufferGeometry();
@@ -170,9 +193,23 @@ export function composeMatrix(o: LevelObject, out: THREE.Matrix4): THREE.Matrix4
 }
 
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
-function writeInstance(mesh: THREE.InstancedMesh, inst: number, o: LevelObject, hidden?: { has(id: number): boolean }): void {
+function writeInstance(mesh: THREE.InstancedMesh, inst: number, o: LevelObject, hidden?: { has(id: number): boolean }, color = true): void {
   mesh.setMatrixAt(inst, hidden?.has(o.id) ? ZERO : composeMatrix(o, _m));
+  if (color) writeColor(mesh, inst, o);
+}
+function writeColor(mesh: THREE.InstancedMesh, inst: number, o: LevelObject): void {
   if (o.color) _c.setRGB(o.color[0], o.color[1], o.color[2], THREE.SRGBColorSpace);
   else _c.setRGB(1, 1, 1);
   mesh.setColorAt(inst, _c);
+}
+const grays = new WeakMap<PrefabModel, THREE.Material>();
+/** The model's plain gray look: same block edges, no picture, no color. */
+function grayOf(model: PrefabModel): THREE.Material {
+  let g = grays.get(model);
+  if (!g) {
+    const src = model.material as THREE.MeshStandardMaterial, m = src.clone();
+    m.map = null; m.color.set(0xb4b4b4); m.onBeforeCompile = src.onBeforeCompile; m.customProgramCacheKey = src.customProgramCacheKey;
+    grays.set(model, (g = m));
+  }
+  return g;
 }

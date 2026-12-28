@@ -164,12 +164,75 @@ describe("round trip", () => {
     const objs = r.add.map((a, i) => boxToObject(a.box, a.style, lb, i));
     const f32 = (v: number) => Math.fround(v);
     for (const o of objs) { o.position = o.position.map((v) => f32(v + 400)) as never; o.rotation = o.rotation.map(f32) as never; o.scale = o.scale.map(f32) as never; }
-    const back = buildEditMesh(objs.map((o, i) => ({ index: i, obj: o, box: objectBox(o, lb) })), () => style);
-    expect(back.cells.length).toBe(1);
-    expect(back.faces.length).toBe(7);
+    const { ShapeMemory } = await import("../src/geom/shapeMemory");
+    const memory = new ShapeMemory();
+    // remembered where it was built, reopened 400 m away and rounded
+    r.remember(r.add.map((a, i) => objectBox(boxToObject(a.box, a.style, lb, i), lb)), memory);
+    const back = buildEditMesh(objs.map((o, i) => ({ index: i, obj: o, box: objectBox(o, lb) })), () => style, memory);
+    expect(back.cells.length).toBe(2);
+    expect(back.faces.length).toBe(m.faces.length);
     const ys = back.verts.map((v) => v.y), zs = back.verts.map((v) => v.z);
     expect(Math.max(...ys) - 400).toBeCloseTo(7, 2);
     expect(Math.min(...zs) - 400).toBeCloseTo(0, 2);
     expect(Math.max(...zs) - 400).toBeCloseTo(8, 2);
+  });
+});
+
+describe("twisted faces", () => {
+  const corner = (m: EditMesh, x: number, y: number, z: number) => m.verts.findIndex((v) => v.distanceTo(V(x, y, z)) < 1e-6);
+  it("folds a twisted face inward and needs few blocks", () => {
+    const m = boxMesh(0, 0, 0, 10, 4, 5);
+    m.verts[corner(m, 0, 4, 0)]!.y -= 1.5; m.markDirty([corner(m, 0, 2.5, 0)]); m.cells[0]!.dirty = true; m.rebuild();
+    expect(m.shapes[0]!.notches.length).toBe(1);
+    expect(m.faces.length).toBe(7);
+    // still a closed surface: every edge has two faces
+    expect(m.edges.every((e) => e.faces.length === 2)).toBe(true);
+    // the fold is a valley: the cell is a bit smaller than its hull
+    const boxes = commitAndCheck("one corner down", m);
+    expect(boxes.length).toBeLessThanOrEqual(14);
+  });
+  it("keeps the fold through a loop cut and undo", () => {
+    const m = boxMesh(0, 0, 0, 10, 4, 5);
+    m.verts[corner(m, 0, 4, 0)]!.y -= 1.5; m.cells[0]!.dirty = true; m.rebuild();
+    const before = m.snapshot();
+    expect(m.cut(V(1, 0, 0), 4, 0)).toBe(1); m.rebuild();
+    expect(m.cells.length).toBe(2);
+    expect(m.edges.every((e) => e.faces.length === 2)).toBe(true);
+    expect(m.shapes.flatMap((s) => s.notches).length).toBe(2);
+    commitAndCheck("cut twisted", m);
+    m.restore(before);
+    expect(m.shapes[0]!.notches.length).toBe(1);
+  });
+  it("an edge dragged freely in all directions stays cheap", () => {
+    const m = boxMesh(0, 0, 0, 10, 10, 10);
+    const drag = (f: (v: THREE.Vector3) => boolean, d: THREE.Vector3) => { m.verts.forEach((v) => { if (f(v)) v.add(d); }); m.cells[0]!.dirty = true; m.rebuild(); };
+    drag((v) => v.x === 0 && v.y === 10, V(1, -4, 1.5));
+    const boxes = commitAndCheck("free edge", m);
+    expect(boxes.length).toBeLessThanOrEqual(30);
+  });
+  it("a bridge between unlike faces has four clean sides", () => {
+    const m = new EditMesh();
+    for (const [x0, w, h] of [[0, 3, 3], [10, 5, 5]] as const) { const pts = []; for (const x of [x0, x0 + 2]) for (const y of [0, h]) for (const z of [0, w]) pts.push(V(x, y, z)); m.addCell(pts, [0], style); }
+    m.rebuild();
+    m.bridge(m.faces.find((f) => f.n.x > 0.9 && f.d < 3)!.key, m.faces.find((f) => f.n.x < -0.9 && f.d < -9)!.key); m.rebuild();
+    expect(m.cells[2]!.loops!.length).toBe(6);
+  });
+  it("a moved, turned copy reopens as the same shape", async () => {
+    const { buildEditMesh, boxToObject, objectBox } = await import("../src/geom/shapeIO");
+    const { ShapeMemory } = await import("../src/geom/shapeMemory");
+    const lb = new THREE.Box3(V(-0.5, -0.5, -0.5), V(0.5, 0.5, 0.5)), memory = new ShapeMemory();
+    const m = boxMesh(0, 0, 0, 10, 4, 5);
+    m.verts[corner(m, 0, 4, 0)]!.y -= 1.5; m.cells[0]!.dirty = true; m.rebuild();
+    const r = commitMesh(m, [0], { eps, statics: [], localBox: () => lb });
+    r.remember(r.add.map((a, i) => objectBox(boxToObject(a.box, a.style, lb, i), lb)), memory);
+    const T = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.2, 1.1, -0.1)), at = V(120, 30, -80);
+    const objs = r.add.map((a, i) => boxToObject({ center: a.box.center.clone().applyQuaternion(T).add(at), q: T.clone().multiply(a.box.q), size: a.box.size }, a.style, lb, i));
+    const srcs = objs.map((o, i) => ({ index: i, obj: o, box: objectBox(o, lb) }));
+    const back = buildEditMesh(srcs, () => style, memory);
+    expect(back.cells.length).toBe(1);
+    expect(back.faces.length).toBe(m.faces.length);
+    for (const v of m.verts) expect(Math.min(...back.verts.map((w) => w.distanceTo(v.clone().applyQuaternion(T).add(at))))).toBeLessThan(0.01);
+    // one block missing: no longer that shape
+    expect(buildEditMesh(srcs.slice(1), () => style, memory).cells.length).toBeGreaterThan(1);
   });
 });

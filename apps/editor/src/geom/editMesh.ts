@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { convexHull, clipPoints, polyCentroid, pointInFace, volumeOf, orderFace, tolFor, type HFace } from "./hull";
+import { convexHull, clipPoints, centroidOf, polyCentroid, pointInFace, volumeOf, orderFace, tolFor, type HFace } from "./hull";
 
 /**
  * The shape being edited in edit mode: convex "cells" that share corner points.
@@ -13,7 +13,17 @@ import { convexHull, clipPoints, polyCentroid, pointInFace, volumeOf, orderFace,
 type V = THREE.Vector3;
 
 export interface CellStyle { prefab: string; color: [number, number, number] | null; concreteType: number }
-export interface Cell { v: number[]; src: number[]; dirty: boolean; style: CellStyle }
+export interface Cell {
+  v: number[]; src: number[]; dirty: boolean; style: CellStyle;
+  /** The faces as corner loops. They stay the same while corners move, so a face that gets twisted is still one face. */
+  loops?: number[][];
+}
+/**
+ * What a cell really looks like: its convex hull minus a shallow notch for every twisted face.
+ * A twisted 4-corner face has to fold along a diagonal. Folding it inward (a valley) is what two
+ * crossing slabs do by themselves; folding it outward (a ridge) takes a heap of tiny blocks.
+ */
+export interface CellShape { hull: HFace[]; faces: HFace[]; notches: number[][] }
 
 /** A face you can see and select (faces pressed against another cell are left out). */
 export interface MFace { key: string; cell: number; n: V; d: number; idx: number[] }
@@ -29,7 +39,11 @@ export class EditMesh {
   cells: Cell[] = [];
   faces: MFace[] = [];
   edges: MEdge[] = [];
+  /** All hull faces per cell (including hidden ones), indices are global vertex ids. */
+  cellFaces: HFace[][] = [];
   hiddenFaces: MFace[] = [];
+  /** Per cell: hull, real faces and notches (global vertex ids). */
+  shapes: CellShape[] = [];
   weldTol = 1e-4;
   /** While an operation is being dragged, keep point numbers stable (no merging or tidying). */
   frozen = false;
@@ -49,19 +63,21 @@ export class EditMesh {
   snapshot(): Snapshot {
     return {
       verts: this.verts.flatMap((p) => [p.x, p.y, p.z]),
-      cells: this.cells.map((c) => ({ ...c, v: [...c.v], src: [...c.src], style: { ...c.style, color: c.style.color ? [...c.style.color] as [number, number, number] : null } })),
+      cells: this.cells.map((c) => ({ ...c, v: [...c.v], loops: c.loops?.map((l) => [...l]), src: [...c.src], style: { ...c.style, color: c.style.color ? [...c.style.color] as [number, number, number] : null } })),
     };
   }
   restore(s: Snapshot): void {
     this.verts = [];
     for (let i = 0; i < s.verts.length; i += 3) this.verts.push(new THREE.Vector3(s.verts[i], s.verts[i + 1], s.verts[i + 2]));
-    this.cells = s.cells.map((c) => ({ ...c, v: [...c.v], src: [...c.src], style: { ...c.style } }));
+    this.cells = s.cells.map((c) => ({ ...c, v: [...c.v], loops: c.loops?.map((l) => [...l]), src: [...c.src], style: { ...c.style } }));
     this.rebuild();
   }
 
   /** Recompute hulls, visible faces and edges. Call after any change. */
   rebuild(): void {
     this.weld();
+    this.cellFaces = [];
+    this.shapes = [];
     const all: MFace[] = [];
     this.cells.forEach((c, ci) => {
       const pts = c.v.map((i) => this.verts[i]!);
@@ -70,15 +86,31 @@ export class EditMesh {
       // Drop points that ended up inside the cell (not corners any more).
       const used = new Set(g.flatMap((f) => f.idx));
       if (!this.frozen && used.size >= 4) c.v = c.v.filter((i) => used.has(i));
-      for (const f of g) all.push({ key: faceKey(f.idx), cell: ci, n: f.n, d: f.d, idx: f.idx });
+      let shape = c.loops ? this.foldLoops(g, c.loops) : null;
+      if (!shape) { shape = { hull: g, faces: g, notches: [] }; if (!this.frozen) c.loops = g.map((f) => [...f.idx]); }
+      this.shapes.push(shape);
+      this.cellFaces.push(shape.faces);
+      for (const f of shape.faces) all.push({ key: faceKey(f.idx), cell: ci, n: f.n, d: f.d, idx: f.idx });
+    });
+    // two cells sharing a twisted face: nothing of it can be seen
+    const shared = new Map<string, number>();
+    for (const s of this.shapes) for (const l of s.notches) shared.set(faceKey(l), (shared.get(faceKey(l)) ?? 0) + 1);
+    const inside = new Set<MFace>();
+    this.shapes.forEach((s, ci) => {
+      s.notches = s.notches.filter((l) => {
+        if (shared.get(faceKey(l))! < 2) return true;
+        for (const f of all) if (f.cell === ci && f.idx.every((i) => l.includes(i))) inside.add(f);
+        return false;
+      });
     });
     // A face is hidden if it lies flat against a face of another cell that covers it.
     const tol = 1e-3;
-    const hidden = new Set<MFace>();
+    const hidden = inside;
     for (const f of all) {
       for (const g of all) {
         if (g.cell === f.cell || f.n.dot(g.n) > -1 + 1e-5 || Math.abs(f.d + g.d) > tol) continue;
-        if (f.idx.every((i) => pointInFace(this.verts, g, this.verts[i]!, tol))) { hidden.add(f); break; }
+        const gh: HFace = { n: g.n, d: g.d, idx: g.idx };
+        if (f.idx.every((i) => pointInFace(this.verts, gh, this.verts[i]!, tol))) { hidden.add(f); break; }
       }
     }
     this.faces = all.filter((f) => !hidden.has(f));
@@ -96,6 +128,63 @@ export class EditMesh {
     this.edges = [...edges.values()];
   }
 
+  /**
+   * Work out the real faces from the hull and the remembered corner loops. Returns null when the
+   * loops no longer fit the shape (a corner got pulled inside, say); then the plain hull is used.
+   */
+  private foldLoops(hull: HFace[], loops: number[][]): CellShape | null {
+    const V3 = (i: number) => this.verts[i]!;
+    const on = new Set(hull.flatMap((f) => f.idx));
+    const left = new Set(hull);
+    const faces: HFace[] = [], notches: number[][] = [], bodies: V[][] = [];
+    const twisted: { l: number[]; pts: V[]; top: HFace[]; low: HFace[]; up: number }[] = [];
+    for (const l of loops) {
+      if (new Set(l).size !== l.length || !l.every((i) => on.has(i))) return null;
+      const flat = hull.find((f) => l.every((i) => f.idx.includes(i)));
+      if (flat) { if (left.delete(flat)) faces.push(flat); continue; }
+      const top = hull.filter((f) => f.idx.every((i) => l.includes(i)));
+      if (top.reduce((s, f) => s + f.idx.length - 2, 0) !== l.length - 2) return null;
+      for (const f of top) if (!left.delete(f)) return null;
+      const pts = l.map(V3), up = new THREE.Vector3();
+      pts.forEach((p, k) => up.add(new THREE.Vector3().crossVectors(p, pts[(k + 1) % pts.length]!)));
+      up.normalize();
+      const low = convexHull(pts).filter((f) => f.n.dot(up) < 0);
+      const ok = top.every((f) => f.n.dot(up) > 0.05) && low.every((f) => f.n.dot(up) < -0.05) && low.reduce((s, f) => s + f.idx.length - 2, 0) === l.length - 2;
+      twisted.push({ l, pts, top, low: ok ? low : [], up: up.y });
+    }
+    if (left.size) return null;
+    // Fold inward where there's room. In a thin slab the top and bottom folds would meet: the side facing up wins.
+    for (const t of twisted.sort((a, b) => b.up - a.up)) {
+      if (!t.low.length || bodies.some((b) => hullsOverlap(b, t.pts))) { faces.push(...t.top); continue; }
+      for (const f of t.low) faces.push({ n: f.n.clone().negate(), d: -f.d, idx: f.idx.map((k) => t.l[k]!).reverse() });
+      notches.push([...t.l]); bodies.push(t.pts);
+    }
+    return { hull, faces, notches };
+  }
+
+  /** Cut one cell by a plane, keeping the side n·x ≤ d. Works on the real faces, so they stay whole. */
+  private clipCell(ci: number, n: V, d: number): { v: number[]; loops: number[][] } | null {
+    const c = this.cells[ci]!, tol = 1e-6 + tolFor(c.v.map((i) => this.verts[i]!));
+    const loops = c.loops ?? this.cellFaces[ci]?.map((f) => [...f.idx]) ?? this.localFaces(ci).map((f) => f.idx.map((k) => c.v[k]!));
+    const s = (i: number) => n.dot(this.verts[i]!) - d;
+    const out: number[][] = [], rim = new Set<number>();
+    for (const l of loops) {
+      const r: number[] = [];
+      l.forEach((a, k) => {
+        const b = l[(k + 1) % l.length]!, sa = s(a), sb = s(b);
+        if (sa <= tol) r.push(a);
+        if (Math.abs(sa) <= tol) rim.add(a);
+        if ((sa < -tol && sb > tol) || (sa > tol && sb < -tol)) { const lo = Math.min(a, b), hi = Math.max(a, b), sl = s(lo); const p = this.addVertex(this.verts[lo]!.clone().lerp(this.verts[hi]!, sl / (sl - s(hi)))); r.push(p); rim.add(p); }
+      });
+      const u = r.filter((v, k) => v !== r[(k + 1) % r.length]);
+      if (new Set(u).size > 2 && !u.every((i) => rim.has(i))) out.push(u);
+    }
+    if (!out.length) return null;
+    if (rim.size > 2) { const ids = [...rim], ord = orderFace(ids.map((i) => this.verts[i]!), ids.map((_, k) => k), n); if (ord.length > 2) out.push(ord.map((k) => ids[k]!)); }
+    const v = [...new Set(out.flat())];
+    return v.length >= 4 ? { v, loops: out } : null;
+  }
+
   /** Merge points that sit on top of each other and drop flat or empty cells. */
   weld(): void {
     if (this.frozen) return;
@@ -108,11 +197,11 @@ export class EditMesh {
     });
     // Only keep points some cell uses.
     const used = new Set<number>();
-    for (const c of this.cells) { c.v = [...new Set(c.v.map((i) => map.get(i)!))]; c.v.forEach((i) => used.add(i)); }
+    for (const c of this.cells) { c.v = [...new Set(c.v.map((i) => map.get(i)!))]; if (c.loops) c.loops = c.loops.map((l) => l.map((i) => map.get(i)!).filter((v, k, a) => v !== a[(k + 1) % a.length])).filter((l) => l.length > 2); c.v.forEach((i) => used.add(i)); }
     const remap = new Map<number, number>();
     const verts: V[] = [];
     [...used].sort((a, b) => a - b).forEach((i) => { remap.set(i, verts.length); verts.push(keep[i]!); });
-    for (const c of this.cells) c.v = c.v.map((i) => remap.get(i)!);
+    for (const c of this.cells) { c.v = c.v.map((i) => remap.get(i)!); if (c.loops) { const l = c.loops.map((x) => x.map((i) => remap.get(i) ?? -1)); c.loops = l.some((x) => x.includes(-1)) ? undefined : l; } }
     this.verts = verts;
     this.cells = this.cells.filter((c) => {
       if (c.v.length < 4) return false;
@@ -171,7 +260,14 @@ export class EditMesh {
     const ids = [...new Set([...a.idx, ...b.idx])];
     const pts = ids.map((i) => this.verts[i]!);
     if (convexHull(pts).length < 4) return false;
-    this.addCell(ids, [...new Set([...this.cells[a.cell]!.src, ...this.cells[b.cell]!.src])], this.cells[a.cell]!.style);
+    const ci = this.addCell(ids, [...new Set([...this.cells[a.cell]!.src, ...this.cells[b.cell]!.src])], this.cells[a.cell]!.style);
+    // same number of corners: join them one to one (closest match), so each side is one clean face
+    if (a.idx.length === b.idx.length && !a.idx.some((i) => b.idx.includes(i))) {
+      const m = a.idx.length, A = [...a.idx].reverse(), at = (r: number, k: number) => b.idx[(r + k) % m]!;
+      let best = 0, bd = Infinity;
+      for (let r = 0; r < m; r++) { let s = 0; for (let k = 0; k < m; k++) s += this.verts[A[k]!]!.distanceTo(this.verts[at(r, k)]!); if (s < bd) { bd = s; best = r; } }
+      this.cells[ci]!.loops = [A, b.idx.slice().reverse(), ...A.map((v, k) => [A[(k + 1) % m]!, v, at(best, k), at(best, k + 1)])];
+    }
     return true;
   }
 
@@ -182,13 +278,8 @@ export class EditMesh {
     const next: Cell[] = [];
     this.cells.forEach((c, ci) => {
       if (!seen.has(ci)) { next.push(c); return; }
-      const pts = c.v.map((i) => this.verts[i]!);
-      const faces = this.localFaces(ci);
-      const a = clipPoints(pts, faces, n, d);
-      const b = clipPoints(pts, faces, n.clone().negate(), -d);
-      for (const part of [a, b]) {
-        if (!part) continue;
-        next.push({ v: [...new Set(part.map((p) => this.addVertex(p)))], src: [...c.src], dirty: true, style: c.style });
+      for (const part of [this.clipCell(ci, n, d), this.clipCell(ci, n.clone().negate(), -d)]) {
+        if (part) next.push({ ...part, src: [...c.src], dirty: true, style: c.style });
       }
       count++;
     });
@@ -200,11 +291,10 @@ export class EditMesh {
   cutPreview(n: V, d: number, startCell: number): V[][] {
     const loops: V[][] = [];
     for (const ci of this.cutCells(n, d, startCell)) {
-      const pts = this.cells[ci]!.v.map((i) => this.verts[i]!);
-      const faces = this.localFaces(ci);
+      const loops0 = this.cells[ci]!.loops ?? this.cellFaces[ci]!.map((f) => f.idx);
       const cross: V[] = [];
-      for (const f of faces) for (let k = 0; k < f.idx.length; k++) {
-        const a = pts[f.idx[k]!]!, b = pts[f.idx[(k + 1) % f.idx.length]!]!;
+      for (const f of loops0) for (let k = 0; k < f.length; k++) {
+        const a = this.verts[f[k]!]!, b = this.verts[f[(k + 1) % f.length]!]!;
         const sa = n.dot(a) - d, sb = n.dot(b) - d;
         if ((sa < 0 && sb > 0) || (sa > 0 && sb < 0)) cross.push(a.clone().lerp(b, sa / (sa - sb)));
         else if (Math.abs(sa) < 1e-6) cross.push(a.clone());
@@ -235,6 +325,16 @@ export class EditMesh {
       this.cells.forEach((c, j) => { if (!seen.has(j) && c.v.filter((i) => vs.has(i)).length >= 2) todo.push(j); });
     }
     return seen;
+  }
+
+  /** Cut off everything beyond the plane (keep n·x ≤ d) from the given cells. */
+  trim(cells: number[], n: V, d: number): void {
+    const set = new Set(cells);
+    this.cells = this.cells.map((c, ci) => {
+      if (!set.has(ci)) return c;
+      const part = this.clipCell(ci, n, d);
+      return part ? { ...c, ...part, dirty: true } : null;
+    }).filter((c): c is Cell => !!c);
   }
 
   /** Hull faces of a cell with indices local to the cell's own point list. */
@@ -287,13 +387,16 @@ export class EditMesh {
     const set = new Set(cells);
     this.cells = this.cells.map((c, ci) => {
       if (!set.has(ci)) return c;
-      let pts2: V[] | null = c.v.map((i) => this.verts[i]!.clone());
+      const keep = this.cells;
+      let cur: Cell | null = c;
       for (const pl of planes) {
-        if (!pts2) break;
-        pts2 = clipPoints(pts2, convexHull(pts2), pl.n, pl.d);
+        this.cells = keep.map((x, k) => (k === ci ? cur! : x));
+        const part = this.clipCell(ci, pl.n, pl.d);
+        cur = part ? { ...cur, ...part, dirty: true } : null;
+        if (!cur) break;
       }
-      if (!pts2) return null;
-      return { ...c, v: [...new Set(pts2.map((p) => this.addVertex(p)))], dirty: true };
+      this.cells = keep;
+      return cur;
     }).filter((c): c is Cell => !!c);
     return true;
   }
@@ -342,6 +445,9 @@ export class EditMesh {
     walk(start, start.b);
     return [...out];
   }
+
+  /** Bounding info for the whole shape. */
+  center(): V { return centroidOf(this.verts); }
 }
 
 /** Shrink a convex polygon (in its plane) by moving every edge inward by `w`. */
@@ -367,4 +473,18 @@ export function insetPolygon(P: V[], n: V, w: number): V[] | null {
   const area = (Q: V[]) => { const s = new THREE.Vector3(); for (let k = 0; k < Q.length; k++) s.add(new THREE.Vector3().crossVectors(Q[k]!, Q[(k + 1) % Q.length]!)); return s.dot(n) / 2; };
   if (area(out) <= 1e-6 || Math.sign(area(out)) !== Math.sign(area(P))) return null;
   return out;
+}
+
+/** Do two small convex point sets overlap (more than touching)? Separating-axis test. */
+function hullsOverlap(a: V[], b: V[]): boolean {
+  const fa = convexHull(a), fb = convexHull(b);
+  const ea = a.flatMap((p, i) => a.slice(i + 1).map((q) => q.clone().sub(p))), eb = b.flatMap((p, i) => b.slice(i + 1).map((q) => q.clone().sub(p)));
+  const axes = [...fa.map((f) => f.n), ...fb.map((f) => f.n), ...ea.flatMap((u) => eb.map((v) => u.clone().cross(v)))];
+  for (const x of axes) {
+    const l = x.length();
+    if (l < 1e-9) continue;
+    const A = a.map((p) => p.dot(x) / l), B = b.map((p) => p.dot(x) / l);
+    if (Math.min(...A) >= Math.max(...B) - 1e-5 || Math.min(...B) >= Math.max(...A) - 1e-5) return false;
+  }
+  return true;
 }

@@ -1,6 +1,6 @@
 // Background worker: turns forwarded network copies into captures.
 //
-// Rules:
+// Rules (safeguards):
 //  * A "save" capture is taken only from the game's save-level request. You can only save
 //    levels you own, so every save capture is yours. Its urlid is remembered as "owned".
 //  * A "load" capture (a level download) is kept only if it mentions one of those owned urlids.
@@ -10,17 +10,13 @@
 import { parseMultipart } from "./lib/multipart.js";
 import { addCapture, countCaptures } from "./lib/db.js";
 import { summarizeLevel } from "./lib/levelinfo.js";
+import { testInfo, testLevel, setTestLevel, dropTestLevel, focusEditor, isEditorPage } from "./lib/editor.js";
 import { isSensitive, redactUrl, redactJson, redactText } from "./lib/redact.js";
 
 const TOOL_VERSION = chrome.runtime.getManifest().version;
 const TRAFFIC_MAX = 500;
 const dec = new TextDecoder();
 
-const toB64 = (u8) => {
-  let s = "";
-  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-  return btoa(s);
-};
 const fromB64 = (s) => {
   const bin = atob(s);
   const u8 = new Uint8Array(bin.length);
@@ -45,7 +41,7 @@ async function unwrap(text) {
   } catch { return null; }
 }
 
-// Key names, types and string lengths for the network log. Never values.
+// Shape only (key names, types, string lengths; never values), to learn the API's shape safely.
 function keyShape(o, d = 0) {
   if (d >= 4) return ["…"];
   if (Array.isArray(o)) return [`[${o.length}]`, ...(o.length ? keyShape(o[0], d + 1).map((k) => `  ${k}`) : [])];
@@ -224,6 +220,7 @@ async function handle(rec) {
     responseStart: resBytes ? [...resBytes.subarray(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join(" ") : "",
     captured: null,
   };
+  // Log shapes only (never values) so we can learn the API.
   if (resText !== rawResText) traffic.responseEncoding = "base64+gzip";
   if (reqText !== rawReqText) traffic.requestEncoding = "base64+gzip";
   const resValue = await deepDecode(rawResText ?? "");
@@ -236,11 +233,11 @@ async function handle(rec) {
 
   if (/account\/login/i.test(rec.url) && resValue && typeof resValue === "object" && !Array.isArray(resValue) && resValue.uid != null) {
     await setOwnUid(resValue.uid);
-    traffic.captured = "noted the signed-in account (hash only)";
+    traffic.captured = "noted which account is signed in (stored as a hash only)";
   }
 
   if (/getOwnLevels/i.test(rec.url) && resText) {
-    try { await setOwnedFromServer(JSON.parse(resText)); traffic.captured = "updated your level list"; } catch {}
+    try { await setOwnedFromServer(JSON.parse(resText)); traffic.captured = "updated your level list from the server"; } catch {}
   }
 
   const save = fields.get("saveString");
@@ -270,7 +267,8 @@ async function handle(rec) {
     if (!urlid && response && typeof response === "object") urlid = findUrlid(response) || "";
     // A brand-new level's id comes back as the whole (plain text) response, e.g. "Y1je2A".
     if (!urlid && typeof response === "string" && /^[A-Za-z0-9_-]{4,16}$/.test(response.trim())) urlid = response.trim();
-    await addOwned(urlid, text("title"));
+    // only a save the server accepted proves the level is yours
+    if (rec.status >= 200 && rec.status < 300) await addOwned(urlid, text("title"));
 
     const meta = {
       kind: "save",
@@ -299,7 +297,11 @@ async function handle(rec) {
     const owned = await getOwned();
     const haystack = rec.url + " " + reqText + " " + allStrings(reqValue).join(" ") + " " + [...fields.values()].map((v) => v.text || "").join(" ");
     const items = Array.isArray(resValue) ? resValue : resValue && typeof resValue === "object" ? [resValue] : [];
-    const levelItem = items.find((it) => it && typeof it === "object" && typeof it.levelData === "string");
+    // A reply can hold several levels: only ever look at one that is yours.
+    const levelItems = items.filter((it) => it && typeof it === "object" && typeof it.levelData === "string");
+    let levelItem = levelItems.find((it) => owned.includes(it.urlid));
+    for (const it of levelItems) if (await isOwnUid(it.uid)) { levelItem = it; break; }
+    const foreignOnly = levelItems.length > 0 && !levelItem;
     let match = owned.find((u) => new RegExp(`(^|[^A-Za-z0-9_-])${u.replace(/[-]/g, "\\-")}([^A-Za-z0-9_-]|$)`).test(haystack));
     let ownedBy = match ? "your level list" : "";
     if (levelItem && (await isOwnUid(levelItem.uid))) {
@@ -308,7 +310,8 @@ async function handle(rec) {
       await addOwned(match, levelItem.title);
     } else if (levelItem && levelItem.uid != null && (await chrome.storage.local.get("ownUidHash")).ownUidHash) {
       match = undefined; // the server says someone else owns it
-    }
+    } else if (levelItem) match = levelItem.urlid; // it's in your level list
+    if (foreignOnly) match = undefined; // mentioning one of your levels isn't enough
     if (match) {
       // A JSON response may carry account details next to the level: store it with sensitive keys removed.
       let stored = resBytes;
@@ -357,8 +360,7 @@ async function handle(rec) {
 
 // ---------- Test slot ----------
 // When the game downloads the level chosen as the test slot, and the server says the signed-in
-// player owns it, replace its levelData with the level currently in Sauce Editor (127.0.0.1).
-const EDITOR = "http://127.0.0.1:47615";
+// player owns it, replace its levelData with the level last sent from Sauce Editor (lib/editor.js).
 
 async function decodeLayers(text) {
   const layers = [];
@@ -379,7 +381,10 @@ async function decodeLayers(text) {
 
 async function gzipB64(text) {
   const stream = new Blob([new TextEncoder().encode(text)]).stream().pipeThrough(new CompressionStream("gzip"));
-  return toB64(new Uint8Array(await new Response(stream).arrayBuffer()));
+  const u8 = new Uint8Array(await new Response(stream).arrayBuffer());
+  let s = "";
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
 }
 
 async function encodeLayers(value, layers) {
@@ -391,13 +396,11 @@ async function encodeLayers(value, layers) {
   return cur;
 }
 
-async function editorStatus() {
-  try {
-    const r = await fetch(`${EDITOR}/status`, { cache: "no-store" });
-    if (!r.ok) return { connected: false };
-    return { connected: true, ...(await r.json()) };
-  } catch { return { connected: false }; }
-}
+const toB64 = (u8) => {
+  let s = "";
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+};
 
 async function trySwap(text) {
   const { testSlot } = await chrome.storage.local.get("testSlot");
@@ -412,62 +415,73 @@ async function trySwap(text) {
   // Ownership: the server's own answer must say you own this level.
   const { ownUidHash, ownedUrlids = [], ownedFromServer } = await chrome.storage.local.get(["ownUidHash", "ownedUrlids", "ownedFromServer"]);
   const ownerOk = (ownUidHash && (await isOwnUid(item.uid))) || (!ownUidHash && ownedFromServer && ownedUrlids.includes(item.urlid));
-  if (!ownerOk) { await note(`test slot not used: the server says ${item.urlid} isn't yours`); return null; }
+  if (!ownerOk) { await note(`test slot NOT used: ${item.urlid} isn't yours according to the server`); return null; }
 
-  let bytes;
-  try {
-    const r = await fetch(`${EDITOR}/level`, { cache: "no-store" });
-    if (!r.ok) { await note("test slot not used: no test level yet, press Test in game in Sauce Editor"); return null; }
-    bytes = new Uint8Array(await r.arrayBuffer());
-  } catch {
-    await note("test slot not used: Sauce Editor isn't running");
-    return null;
-  }
+  const test = await testLevel();
+  if (!test) { await note("test slot NOT used: no test level yet (click Test in game in Sauce Editor)"); return null; }
+  const bytes = fromB64(test);
   const summary = summarizeLevel(bytes);
-  if (!summary.ok) { await note(`test slot not used: the editor's level looks broken (${summary.error || "unrecognized"})`); return null; }
+  if (!summary.ok) { await note(`test slot NOT used: the editor's level didn't pass checks (${summary.error || "unrecognized"})`); return null; }
 
   item.levelData = toB64(bytes);
   const out = await encodeLayers(decoded.value, decoded.layers);
-  await note(`test slot: loaded the editor's level (${summary.objectCount} objects, ${(bytes.length / 1048576).toFixed(2)} MB) for ${item.urlid}`);
+  await note(`test slot: swapped in the editor's level (${summary.objectCount} objects, ${(bytes.length / 1048576).toFixed(2)} MB) for ${item.urlid}`);
   await chrome.action.setBadgeText({ text: "TEST" });
   await chrome.action.setBadgeBackgroundColor({ color: "#2b8a3e" });
   setTimeout(refreshBadge, 8000);
   return out;
 }
 
-function fromGame(sender) {
-  try { return new URL(sender.url || sender.tab?.url || "").hostname === "shredsauce.com"; } catch { return false; }
-}
-
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type !== "ss-swap") return;
-  if (!fromGame(sender)) { sendResponse({ text: null }); return; }
+  let host = "";
+  try { host = new URL(sender.url || sender.tab?.url || "").hostname; } catch {}
+  if (host !== "shredsauce.com") { sendResponse({ text: null }); return; }
   trySwap(msg.text).then((text) => sendResponse({ text }), () => sendResponse({ text: null }));
   return true; // answer asynchronously
 });
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type !== "ss-capture") return;
-  if (!fromGame(sender)) return;
+  let host = "";
+  try { host = new URL(sender.url || sender.tab?.url || "").hostname; } catch {}
+  if (host !== "shredsauce.com") return;
   serial(() => handle(msg.rec).catch((e) => console.warn("[ss-capture]", e)));
 });
 
-// Game tabs poll for a new test level. When there is one, the tab comes to the front (unless
-// that's turned off) and shows a short note.
+// The editor's website: "are you there?" and "play this level". Any other page is ignored.
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type !== "ss-editor-hello" && msg?.type !== "ss-editor-test") return;
+  if (!isEditorPage(sender)) { sendResponse({ ok: false }); return; }
+  (async () => {
+    if (msg.type === "ss-editor-test") {
+      if (typeof msg.b64 !== "string" || !summarizeLevel(fromB64(msg.b64)).ok) return { ok: false, message: "The helper couldn't read this level." };
+      await setTestLevel(msg.b64, msg.title, sender.tab.id);
+    }
+    const { testSlot = {} } = await chrome.storage.local.get("testSlot");
+    const game = await chrome.tabs.query({ url: "https://shredsauce.com/*" });
+    return { ok: true, version: TOOL_VERSION, slot: !!(testSlot.enabled && testSlot.urlid), gameOpen: game.length > 0 };
+  })().then(sendResponse, () => sendResponse({ ok: false, message: "The helper couldn't keep this level." }));
+  return true;
+});
+chrome.tabs.onRemoved.addListener((id) => { dropTestLevel(id); });
+chrome.runtime.onStartup.addListener(() => { dropTestLevel(); });
+
+// Fast testing: game tabs ask every couple of seconds whether the editor sent a new test level.
+// When it did, the game tab comes to the front and shows a short note. Nothing else is read.
 let pollChain = Promise.resolve();
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type !== "ss-poll") return;
-  if (!fromGame(sender) || !sender.tab) { sendResponse({}); return; }
+  let host = "";
+  try { host = new URL(sender.url || sender.tab?.url || "").hostname; } catch {}
+  if (host !== "shredsauce.com" || !sender.tab) { sendResponse({}); return; }
   pollChain = pollChain.then(async () => {
-    const st = await editorStatus();
-    if (!st.connected) return {};
-    const { testSlot = {}, lastTestVersion } = await chrome.storage.local.get(["testSlot", "lastTestVersion"]);
-    // remember per editor run (the version counter restarts when the editor restarts)
-    const key = `${st.started ?? ""}:${st.levelVersion ?? 0}`;
-    if (lastTestVersion === key) return {};
-    await chrome.storage.local.set({ lastTestVersion: key });
-    // the first look just learns where things are; only a level sent after that counts as "new"
-    if (lastTestVersion === undefined || !st.hasLevel) return {};
+    const t = await testInfo();
+    if (!t) return {};
+    const { testSlot = {}, lastTest } = await chrome.storage.local.get(["testSlot", "lastTest"]);
+    if (lastTest === t.time) return {};
+    await chrome.storage.local.set({ lastTest: t.time });
+    if (Date.now() - t.time > 15000) return {}; // sent a while ago: not news
     if (!testSlot.enabled) return {};
     if (testSlot.bringForward !== false) {
       try {
@@ -475,7 +489,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await chrome.windows.update(sender.tab.windowId, { focused: true });
       } catch { /* tab closed */ }
     }
-    return { fresh: true, title: String(st.title || "your level").slice(0, 80) };
+    return { fresh: true, title: String(t.title || "your level").slice(0, 80) };
   }).catch(() => ({}));
   pollChain.then(sendResponse);
   return true;
@@ -483,7 +497,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 // Shortcut from the game back to the editor (default Alt+Shift+E; change it at chrome://extensions/shortcuts).
 chrome.commands?.onCommand.addListener((cmd) => {
-  if (cmd === "back-to-editor") fetch(`${EDITOR}/focus`, { method: "POST" }).catch(() => {});
+  if (cmd === "back-to-editor") focusEditor();
 });
 
 chrome.action.onClicked.addListener(() => chrome.tabs.create({ url: chrome.runtime.getURL("src/captures.html") }));

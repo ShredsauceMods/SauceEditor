@@ -1,10 +1,12 @@
 import * as THREE from "three";
+import type { Param, Vals } from "./toolPanel";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
-import { EditMesh, faceKey, edgeKey, insetPolygon, type MFace, type Snapshot } from "./geom/editMesh";
+import { EditMesh, faceKey, edgeKey, type MFace, type Snapshot } from "./geom/editMesh";
+import { insetPolygon } from "./geom/editMesh";
 import { stepSnap } from "./snapping";
-import { threeAxis, fromThreePos } from "./coords";
+import { threeAxis, fromThreePos, toThreePos } from "./coords";
 
 /**
  * Edit mode: reshape selected blocks like in Blender (edges and faces), then turn the result back
@@ -28,9 +30,12 @@ export interface EditCtx {
   localAxes(): boolean;
   lastMouse: THREE.Vector2;
   changed(): void; // selection or shape changed (refresh buttons)
-  pieces(mesh: EditMesh): number; // how many blocks the shape would become
+  done(op: ShapeOp): void; // an operation finished: its numbers can still be changed
+  pieces(mesh: EditMesh, ready: (blocks: number) => void): void; // work out the blocks in the background
 }
 
+/** What was just done to the shape, as numbers. */
+export interface ShapeOp { title: string; params: Param[]; values: Vals }
 type ModalKind = "move" | "rotate" | "scale" | "extrude" | "inset" | "bevel" | "slide" | "cutslide";
 interface Modal {
   kind: ModalKind;
@@ -39,11 +44,13 @@ interface Modal {
   orig: Map<number, V>;
   pivot: V;
   normal: V; // selection's "local" up (face normal / average of an edge's faces)
+  side: V; // a second local axis (edge direction)
   startMouse: THREE.Vector2;
   typed: string;
   axis: number | "n" | null; // global axis 0..2 (Unity numbering), "n" = along normal / local
   alongNormal: boolean; // face drag: move along the normal by default
   fromDrag: boolean;
+  label: string;
   extra?: Record<string, unknown>;
 }
 
@@ -81,14 +88,9 @@ export class EditSession {
 
   // ---------- history ----------
   private push(): void {
+    this.stamp++;
     this.undoStack.push(this.mesh.snapshot());
     if (this.undoStack.length > 100) this.undoStack.shift();
-    this.redoStack = [];
-    this.changedSinceEnter = true;
-  }
-  /** Record an operation that already happened, given the state before it. */
-  private record(before: Snapshot): void {
-    this.undoStack.push(before);
     this.redoStack = [];
     this.changedSinceEnter = true;
   }
@@ -96,12 +98,18 @@ export class EditSession {
     const from = redo ? this.redoStack : this.undoStack, to = redo ? this.undoStack : this.redoStack;
     const s = from.pop();
     if (!s) return false;
+    this.stamp++;
     to.push(this.mesh.snapshot());
     this.mesh.restore(s);
     this.validateSelection();
     this.afterShapeChange();
     return true;
   }
+  get canUndo(): boolean { return this.undoStack.length > 0; }
+  get canRedo(): boolean { return this.redoStack.length > 0; }
+  /** Changes with every step, undo and click, so the last operation is only adjustable until then. */
+  stamp = 0;
+  recount(): void { this.afterShapeChange(); }
 
   // ---------- selection ----------
   setSelMode(m: SelMode): void {
@@ -133,13 +141,6 @@ export class EditSession {
   private validateSelection(): void {
     this.selFaces = new Set([...this.selFaces].filter((k) => this.mesh.face(k)));
     this.selEdges = new Set([...this.selEdges].filter((k) => this.mesh.edge(k)));
-  }
-  /** Corner positions of each selected face or edge, to find them again with selectPoints. */
-  private selectedCorners(mode: SelMode): V[][] {
-    const at = (i: number) => this.mesh.verts[i]!.clone();
-    return mode === "face"
-      ? [...this.selFaces].map((k) => this.mesh.face(k)?.idx.map(at) ?? [])
-      : [...this.selEdges].map((k) => { const e = this.mesh.edge(k); return e ? [at(e.a), at(e.b)] : []; });
   }
   private selectPoints(pointsList: V[][]): void {
     // select faces/edges by corner positions (after operations that renumber points)
@@ -304,14 +305,23 @@ export class EditSession {
       thick(edgeSegs(this.selEdges), ORANGE, 5);
       if (this.hoverKey && !this.selEdges.has(this.hoverKey) && this.tool === "select" && !this.modal) thick(edgeSegs([this.hoverKey]), HOVER, 4);
     }
-    // loop cut and inset previews
-    const ring = (loop: V[]) => loop.map((p, i) => [p, loop[(i + 1) % loop.length]!] as [V, V]);
+    // loop cut preview
     if (this.tool === "cut" && this.cutHover && !this.modal) {
-      thick(this.cutLoops().flatMap(ring), CUT, 3, true);
-      thick([[M.verts[this.cutHover.a]!, M.verts[this.cutHover.b]!]], HOVER, 4);
+      const segs: [V, V][] = [];
+      for (const loop of this.cutLoops()) loop.forEach((p, i) => segs.push([p, loop[(i + 1) % loop.length]!]));
+      thick(segs, CUT, 3, true);
+      const e = [M.verts[this.cutHover.a]!, M.verts[this.cutHover.b]!] as [V, V];
+      thick([e], HOVER, 4);
     }
-    if (this.modal?.kind === "cutslide") thick(this.cutLoops().flatMap(ring), CUT, 3, true);
-    if (this.modal?.kind === "inset" && this.modal.extra?.inner) thick(ring(this.modal.extra.inner as V[]), CUT, 3, true);
+    if (this.modal?.kind === "cutslide") {
+      const segs: [V, V][] = [];
+      for (const loop of this.cutLoops()) loop.forEach((p, i) => segs.push([p, loop[(i + 1) % loop.length]!]));
+      thick(segs, CUT, 3, true);
+    }
+    if (this.modal?.kind === "inset" && this.modal.extra?.inner) {
+      const inner = this.modal.extra.inner as V[];
+      thick(inner.map((p, i) => [p, inner[(i + 1) % inner.length]!] as [V, V]), CUT, 3, true);
+    }
   }
 
   // ---------- loop cut ----------
@@ -327,49 +337,57 @@ export class EditSession {
   }
   private cutLoops(): V[][] { return this.cutPlanes().flatMap((p) => this.mesh.cutPreview(p.n, p.d, p.start)); }
   private applyCuts(): void {
-    const planes = this.cutPlanes();
-    if (!planes.length) return;
+    if (!this.cutPlanes().length) return;
+    const h = { ...this.cutHover! }, before = this.mesh.snapshot();
     this.push();
+    const one = h.t >= 0 && this.cutCount === 1;
+    const run = (count: number, t: number): V[][] => { this.cutHover = { ...h, t: count === 1 ? t : -1 }; const was = this.cutCount; this.cutCount = count; const out = this.cutNow(); this.cutCount = was; return out; };
+    const n = run(this.cutCount, h.t).length;
+    this.ctx.hint(null);
+    this.afterShapeChange();
+    this.ctx.status(n ? "Cut" : "Nothing to cut there.");
+    if (n) {
+      this.last = { before, run: (v) => run(v.n as number, (v.t as number) / 100) };
+      this.ctx.done({ title: "Loop Cut", params: [{ key: "n", label: "Cuts", kind: "num", step: 1, min: 1, max: 32 }, { key: "t", label: "Position", kind: "num", step: 5, min: 2, max: 98, unit: "%", show: (v) => v.n === 1 }], values: { n: this.cutCount, t: one ? Math.round(h.t * 1000) / 10 : 50 } });
+    }
+  }
+  /** Make the cuts under the mouse and select the new edges. Returns those edges' ends. */
+  private cutNow(): V[][] {
+    const planes = this.cutPlanes();
     let n = 0;
+    const A = this.mesh.verts[this.cutHover!.a]!.clone(), B = this.mesh.verts[this.cutHover!.b]!.clone();
     for (const p of planes) {
-      // start cell may have changed index after an earlier cut: find one containing a point on the edge
-      const A = this.mesh.verts[this.cutHover!.a]!, B = this.mesh.verts[this.cutHover!.b]!;
-      const onEdge = A.clone().lerp(B, 0.5);
-      const start = this.mesh.cells.findIndex((c) => {
-        const pts = c.v.map((i) => this.mesh.verts[i]!);
-        const bb = new THREE.Box3().setFromPoints(pts).expandByScalar(1e-3);
-        return bb.containsPoint(onEdge) && c.v.includes(this.cutHover!.a);
-      });
-      n += this.mesh.cut(p.n, p.d, start >= 0 ? start : p.start);
+      // earlier cuts split the cells: start from the one this plane meets on the edge
+      const at = A.clone().lerp(B, (p.d - p.n.dot(A)) / Math.max(1e-9, p.n.dot(B) - p.n.dot(A)));
+      const start = this.mesh.cells.findIndex((c, ci) => new THREE.Box3().setFromPoints(c.v.map((i) => this.mesh.verts[i]!)).expandByScalar(1e-3).containsPoint(at) && this.mesh.cutCells(p.n, p.d, ci).size > 0);
+      if (start >= 0) n += this.mesh.cut(p.n, p.d, start);
       this.mesh.rebuild();
     }
     this.cutHover = null;
     this.tool = "select"; // one cut at a time, like Blender: back to selecting
-    this.ctx.hint(null);
-    this.afterShapeChange();
-    this.ctx.status(n ? `Cut ${n} part${n > 1 ? "s" : ""}. Drag the new edges to move them.` : "Nothing to cut there.");
+    if (!n) return [];
     // select the new cut edges so you can drag them straight away
     this.setSelMode("edge");
-    this.selEdges = new Set(this.mesh.edges.filter((e) => planes.some((p) => Math.abs(p.n.dot(this.mesh.verts[e.a]!) - p.d) < 1e-3 && Math.abs(p.n.dot(this.mesh.verts[e.b]!) - p.d) < 1e-3)).map((e) => e.key));
+    const mine = this.mesh.edges.filter((e) => planes.some((p) => Math.abs(p.n.dot(this.mesh.verts[e.a]!) - p.d) < 1e-3 && Math.abs(p.n.dot(this.mesh.verts[e.b]!) - p.d) < 1e-3));
+    this.selEdges = new Set(mine.map((e) => e.key));
     this.redraw();
     this.ctx.changed();
+    return mine.map((e) => [this.mesh.verts[e.a]!.clone(), this.mesh.verts[e.b]!.clone()]);
   }
   setTool(t: "select" | "cut"): void {
     this.tool = t;
     this.cutHover = null;
     this.redraw();
     this.ctx.changed();
-    this.toolHint();
-  }
-  private toolHint(): void {
-    this.ctx.hint(this.tool === "cut" ? `Loop cut: hover an edge · click to cut · wheel for more cuts (${this.cutCount}) · Esc to stop` : null);
+    if (t === "cut") this.ctx.hint(`Hover an edge · wheel: ${this.cutCount} cut${this.cutCount > 1 ? "s" : ""} · Esc to stop`);
+    else this.ctx.hint(null);
   }
   wheel(deltaY: number): boolean {
     if (this.tool === "cut" && this.cutHover && !this.modal) {
       this.cutCount = Math.max(1, Math.min(32, this.cutCount + (deltaY < 0 ? 1 : -1)));
       this.cutHover.t = -1;
       this.redraw();
-      this.toolHint();
+      this.ctx.hint(`${this.cutCount} cut${this.cutCount > 1 ? "s" : ""} · wheel for more · click to cut`);
       return true;
     }
     if (this.modal?.kind === "bevel") {
@@ -430,9 +448,10 @@ export class EditSession {
       const loop = this.mesh.edgeLoop(key);
       this.selEdges = new Set(shift ? [...this.selEdges, ...loop] : loop);
       this.redraw(); this.ctx.changed();
-      this.ctx.status(`Edge loop: ${loop.length} edge${loop.length === 1 ? "" : "s"}`);
+      this.ctx.status(`Selected ${loop.length} edges`);
       return;
     }
+    this.stamp++;
     const sel = this.selMode === "face" ? this.selFaces : this.selEdges;
     if (!key) { if (!shift) { sel.clear(); this.redraw(); this.ctx.changed(); } return; }
     if (shift) { if (sel.has(key)) sel.delete(key); else sel.add(key); }
@@ -441,7 +460,7 @@ export class EditSession {
     this.redraw();
     this.ctx.changed();
   }
-  pointerUp(_e: PointerEvent): void {
+  pointerUp(e: PointerEvent): void {
     if (this.down && !this.down.shift && this.down.key) {
       // plain click on an already-selected element with others: keep just that one
       const sel = this.selMode === "face" ? this.selFaces : this.selEdges;
@@ -449,6 +468,7 @@ export class EditSession {
     }
     this.down = null;
     if (this.modal?.fromDrag) this.confirmModal();
+    void e;
   }
 
   // ---------- modal operations ----------
@@ -457,10 +477,11 @@ export class EditSession {
     const before = this.mesh.snapshot();
     let verts = this.selectedVerts();
     const frame = this.selectionFrame();
-    const extra: Record<string, unknown> = {};
+    const extra: Record<string, unknown> = { wasFaces: [...this.selFaces], wasEdges: [...this.selEdges] };
     if (kind === "extrude") {
-      if (this.selMode !== "face" || !this.selFaces.size) { this.ctx.status("Select faces to extrude (3 for face mode)."); return false; }
+      if (this.selMode !== "face" || !this.selFaces.size) { this.ctx.status("Select a face first."); return false; }
       const faces = [...this.selFaces].map((k) => this.mesh.face(k)!).filter(Boolean);
+      extra.keys = faces.map((f) => f.key);
       this.mesh.frozen = true;
       const caps = this.mesh.extrude(faces.map((f) => f.key), 0.01);
       this.mesh.rebuild();
@@ -469,22 +490,24 @@ export class EditSession {
       extra.normals = new Map(caps.flatMap((c, i) => c.map((v) => [v, faces[i]!.n.clone()] as [number, V])));
       extra.base = new Map(caps.flatMap((c, i) => c.map((v, j) => [v, this.mesh.verts[faces[i]!.idx[j]!]!.clone()] as [number, V])));
     } else if (kind === "inset") {
-      if (this.selMode !== "face" || this.selFaces.size !== 1) { this.ctx.status("Select one face to inset (3 for face mode)."); return false; }
+      if (this.selMode !== "face" || this.selFaces.size !== 1) { this.ctx.status("Select one face first."); return false; }
       extra.face = [...this.selFaces][0];
       extra.phase = 1;
     } else if (kind === "bevel") {
-      if (this.selMode !== "edge" || !this.selEdges.size) { this.ctx.status("Select edges to bevel (2 for edge mode)."); return false; }
+      if (this.selMode !== "edge" || !this.selEdges.size) { this.ctx.status("Select an edge first."); return false; }
       extra.edges = [...this.selEdges].map((k) => { const e = this.mesh.edge(k)!; return [this.mesh.verts[e.a]!.clone(), this.mesh.verts[e.b]!.clone()]; });
       extra.segments = 1;
     } else if (kind === "slide") {
-      if (this.selMode !== "edge" || !this.selEdges.size) { this.ctx.status("Select edges to slide (2 for edge mode)."); return false; }
-    } else if (kind !== "cutslide" && !verts.length) { this.ctx.status(this.selMode === "face" ? "Click a face first." : "Click an edge first."); return false; }
+      if (this.selMode !== "edge" || !this.selEdges.size) { this.ctx.status("Select an edge first."); return false; }
+    } else if (kind === "cutslide") {
+      // nothing extra
+    } else if (!verts.length) { this.ctx.status(this.selMode === "face" ? "Click a face first." : "Click an edge first."); return false; }
     const orig = new Map(verts.map((v) => [v, this.mesh.verts[v]!.clone()]));
     this.mesh.frozen = kind !== "bevel";
     this.modal = {
-      kind, before, verts, orig, pivot: frame.pivot, normal: frame.normal,
+      kind, before, verts, orig, pivot: frame.pivot, normal: frame.normal, side: frame.side,
       startMouse: (opts.startMouse ?? this.ctx.lastMouse).clone(), typed: "", axis: opts.axis ?? null,
-      alongNormal: !!opts.alongNormal, fromDrag: !!opts.fromDrag, extra,
+      alongNormal: !!opts.alongNormal, fromDrag: !!opts.fromDrag, label: "", extra,
     };
     this.hoverKey = null;
     this.updateModal();
@@ -529,23 +552,8 @@ export class EditSession {
     const s = this.ctx.toScreen(m.pivot.clone().add(dir)).sub(this.ctx.toScreen(m.pivot));
     return s.lengthSq() > 1e-6 ? mouse.clone().sub(m.startMouse).dot(s) / s.lengthSq() : 0;
   }
-  /** World vector for a mouse movement of (dx, dy) pixels across the screen. */
-  private screenVector(dx: number, dy: number): V {
-    const world = this.ctx.camera.matrixWorld;
-    const right = new THREE.Vector3().setFromMatrixColumn(world, 0), up = new THREE.Vector3().setFromMatrixColumn(world, 1);
-    return new THREE.Vector3().addScaledVector(right, dx).addScaledVector(up, -dy);
-  }
-  /** Extrude and inset step 2: pull the new end faces out along their normals. Returns the distance. */
-  private pullOut(m: Modal, mouse: THREE.Vector2, typed: number | null): number {
-    const normals = m.extra!.normals as Map<number, V>, base = m.extra!.base as Map<number, V>;
-    let d = typed ?? this.along(m.normal, m, mouse);
-    if (typed === null && this.ctx.snapping()) d = stepSnap(d, this.ctx.snapStep());
-    d = Math.max(0.01, d);
-    for (const v of m.verts) this.mesh.verts[v]!.copy(base.get(v)!).addScaledVector(normals.get(v)!, d);
-    return d;
-  }
   private axisDir(m: Modal): V | null {
-    if (m.axis === "n") return m.normal.clone();
+    if (m.axis === "n") return this.ctx.localAxes() || this.selMode === "face" ? m.normal.clone() : m.normal.clone();
     if (typeof m.axis === "number") return threeAxis(m.axis);
     return null;
   }
@@ -564,20 +572,26 @@ export class EditSession {
 
     if (m.kind === "move") {
       let delta: V;
-      const dir = m.alongNormal ? m.normal.clone() : this.axisDir(m);
+      const axis = this.axisDir(m);
+      // a typed distance with no axis picked pushes/pulls along the normal (it used to be ignored)
+      const byNormal = m.alongNormal || (!axis && typed !== null);
+      const dir = byNormal ? m.normal.clone() : axis;
       if (dir) {
         let amt = typed ?? this.along(dir, m, mouse);
         if (typed === null && snap) amt = stepSnap(amt, step);
         delta = dir.clone().multiplyScalar(amt);
-        label = `Move ${m.alongNormal || m.axis === "n" ? "along normal" : `${"XYZ"[m.axis as number]}`} ${fmt(amt)}`;
+        label = `Move ${byNormal || m.axis === "n" ? "along normal" : `${"XYZ"[m.axis as number]}`} ${fmt(amt)}`;
       } else {
         const per = this.worldPerPixel(m.pivot);
+        const cam = this.ctx.camera;
+        const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0), up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
         const md = mouse.clone().sub(m.startMouse);
-        delta = this.screenVector(md.x * per, md.y * per);
+        delta = new THREE.Vector3().addScaledVector(right, md.x * per).addScaledVector(up, -md.y * per);
         if (snap) delta.set(stepSnap(delta.x, step), stepSnap(delta.y, step), stepSnap(delta.z, step));
         const u = fromThreePos(delta);
         label = `Move ${fmt(u[0])}, ${fmt(u[1])}, ${fmt(u[2])}`;
       }
+      m.extra!.delta = delta.clone();
       for (const v of m.verts) M.verts[v]!.copy(m.orig.get(v)!).add(delta);
     } else if (m.kind === "scale") {
       const c = this.ctx.toScreen(m.pivot);
@@ -585,6 +599,7 @@ export class EditSession {
       let f = typed ?? (d0 > 1 ? d1 / d0 : 1);
       if (typed === null && snap) f = Math.max(0.1, stepSnap(f, 0.1));
       const dir = this.axisDir(m);
+      m.extra!.f = f; m.extra!.dir = dir;
       for (const v of m.verts) {
         const off = m.orig.get(v)!.clone().sub(m.pivot);
         if (dir) off.addScaledVector(dir, off.dot(dir) * (f - 1)); else off.multiplyScalar(f);
@@ -594,14 +609,24 @@ export class EditSession {
     } else if (m.kind === "rotate") {
       const c = this.ctx.toScreen(m.pivot);
       const a0 = Math.atan2(m.startMouse.y - c.y, m.startMouse.x - c.x), a1 = Math.atan2(mouse.y - c.y, mouse.x - c.x);
-      let deg = typed ?? THREE.MathUtils.radToDeg(a0 - a1);
-      if (typed === null && snap) deg = stepSnap(deg, this.ctx.rotateStep());
       const axis = this.axisDir(m) ?? this.ctx.camera.getWorldDirection(new THREE.Vector3()).negate();
+      // follow the mouse from either side of the axis (typed degrees always match the game's numbers)
+      const away = axis.dot(this.ctx.camera.position.clone().sub(m.pivot)) < 0;
+      const flip = typeof m.axis === "number" ? !away : away;
+      let deg = typed ?? THREE.MathUtils.radToDeg(a0 - a1) * (flip ? -1 : 1);
+      if (typed === null && snap) deg = stepSnap(deg, this.ctx.rotateStep());
       const q = new THREE.Quaternion().setFromAxisAngle(axis, THREE.MathUtils.degToRad(deg) * (typeof m.axis === "number" ? -1 : 1));
       for (const v of m.verts) M.verts[v]!.copy(m.orig.get(v)!.clone().sub(m.pivot).applyQuaternion(q).add(m.pivot));
+      m.extra!.deg = deg; m.extra!.axis = q.w < 1 ? new THREE.Vector3(q.x, q.y, q.z).normalize().multiplyScalar(deg < 0 !== (typeof m.axis === "number") ? -1 : 1) : null;
       label = `Rotate ${fmt(deg)}°`;
     } else if (m.kind === "extrude") {
-      label = `Extrude ${fmt(this.pullOut(m, mouse, typed))}`;
+      const normals = m.extra!.normals as Map<number, V>, base = m.extra!.base as Map<number, V>;
+      let d = typed ?? this.along(m.normal, m, mouse);
+      if (typed === null && snap) d = stepSnap(d, step);
+      d = Math.max(0.01, d);
+      for (const v of m.verts) M.verts[v]!.copy(base.get(v)!).addScaledVector(normals.get(v)!, d);
+      m.extra!.d = d;
+      label = `Extrude ${fmt(d)}`;
     } else if (m.kind === "inset") {
       const f = M.face(m.extra!.face as string);
       if (m.extra!.phase === 1 && f) {
@@ -615,7 +640,13 @@ export class EditSession {
         m.extra!.width = w;
         label = inner ? `Inset border ${fmt(w)} · click, then pull it out` : "Border too wide";
       } else if (m.extra!.phase === 2) {
-        label = `Inset height ${fmt(this.pullOut(m, mouse, typed))}`;
+        const normals = m.extra!.normals as Map<number, V>, base = m.extra!.base as Map<number, V>;
+        let d = typed ?? this.along(m.normal, m, mouse);
+        if (typed === null && snap) d = stepSnap(d, step);
+        d = Math.max(0.01, d);
+        for (const v of m.verts) M.verts[v]!.copy(base.get(v)!).addScaledVector(normals.get(v)!, d);
+        m.extra!.d = d;
+        label = `Inset height ${fmt(d)}`;
       }
     } else if (m.kind === "bevel") {
       M.restore(m.before);
@@ -630,11 +661,14 @@ export class EditSession {
         const e = M.edges.find((x) => [x.a, x.b].every((i) => M.verts[i]!.distanceTo(a) < 1e-3 || M.verts[i]!.distanceTo(b) < 1e-3));
         if (e && M.bevel(e.key, w, seg)) { ok++; M.rebuild(); }
       }
-      label = ok ? `Bevel ${fmt(w)} · ${seg} segment${seg > 1 ? "s" : ""} (wheel or +/-)` : "Only outside corners can be bevelled";
-      m.extra!.ok = ok;
+      label = ok ? `Bevel ${fmt(w)} · ${seg} segment${seg > 1 ? "s" : ""} (wheel or +/-)` : "These edges can't be bevelled (only outside corners can)";
+      m.extra!.ok = ok; m.extra!.w = w;
     } else if (m.kind === "slide") {
+      const per = this.worldPerPixel(m.pivot);
+      const cam = this.ctx.camera;
+      const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0), up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
       const md = mouse.clone().sub(m.startMouse);
-      const dirW = this.screenVector(md.x, md.y);
+      const dirW = new THREE.Vector3().addScaledVector(right, md.x).addScaledVector(up, -md.y);
       if (dirW.lengthSq() > 1e-6) {
         dirW.normalize();
         // fraction = mouse travel / screen length of the neighbouring edge
@@ -652,8 +686,9 @@ export class EditSession {
           frac = s.lengthSq() > 1 ? Math.max(0, md.dot(s) / s.lengthSq()) : 0;
         }
         if (typed !== null) frac = typed;
-        M.slide(m.verts, m.orig, dirW, Math.min(0.98, frac));
+        M.slide(m.verts, m.orig, dirW, Math.min(0.98, frac)); m.extra!.dirW = dirW.clone(); m.extra!.frac = Math.min(0.98, frac);
         label = `Edge slide ${Math.round(frac * 100)}%`;
+        void per;
       } else label = "Edge slide: move the mouse along the shape";
     } else if (m.kind === "cutslide") {
       const h = this.cutHover;
@@ -665,9 +700,10 @@ export class EditSession {
     }
     if (m.kind !== "bevel" && m.kind !== "cutslide" && m.kind !== "inset") { M.markDirty(m.verts); M.rebuild(); }
     else if (m.kind === "inset" && m.extra!.phase === 2) { M.markDirty(m.verts); M.rebuild(); }
+    m.label = label;
     this.redraw();
     const axisNote = m.kind === "move" || m.kind === "rotate" || m.kind === "scale" ? " · X/Y/Z axis (twice: along normal)" : "";
-    this.ctx.hint(`${label}${m.typed ? `   [${m.typed}]` : ""}${axisNote} · type a value · Enter/click OK · Esc cancel`);
+    this.ctx.hint(`${label}${m.typed ? `   [${m.typed}]` : ""}${axisNote} · type a value · Esc cancels`);
   }
 
   confirmModal(): void {
@@ -702,18 +738,30 @@ export class EditSession {
       this.applyCuts(); // pushes history itself
       return;
     }
-    this.record(m.before);
+    // record history: the state before the operation
+    this.stamp++;
+    this.undoStack.push(m.before);
+    this.redoStack = [];
+    this.changedSinceEnter = true;
+    // keep a sensible selection
     if (m.kind === "bevel") {
       this.selEdges.clear();
+    } else if (m.kind === "extrude" || m.kind === "inset") {
+      // selection already points at the new end faces; refresh keys in case points were renumbered
+      const pts = [...this.selFaces].map((k) => this.mesh.face(k)?.idx.map((i) => this.mesh.verts[i]!.clone()) ?? []);
+      this.mesh.rebuild();
+      this.selectPoints(pts);
     } else {
-      // rebuilding can renumber points, so find the selection again by position
-      const pts = this.selectedCorners(m.kind === "extrude" || m.kind === "inset" ? "face" : this.selMode);
+      const pts = this.selMode === "face"
+        ? [...this.selFaces].map((k) => this.mesh.face(k)?.idx.map((i) => this.mesh.verts[i]!.clone()) ?? [])
+        : [...this.selEdges].map((k) => { const e = this.mesh.edge(k); return e ? [this.mesh.verts[e.a]!.clone(), this.mesh.verts[e.b]!.clone()] : []; });
       this.mesh.rebuild();
       this.selectPoints(pts);
     }
     this.afterShapeChange();
-    const done: Record<ModalKind, string> = { move: "Moved", rotate: "Rotated", scale: "Scaled", extrude: "Extruded", inset: "Inset", bevel: "Bevelled", slide: "Slid", cutslide: "Cut" };
+    const done: Record<ModalKind, string> = { move: "Moved", rotate: "Rotated", scale: "Scaled", extrude: "Extruded", inset: "Inset done", bevel: "Bevelled", slide: "Slid", cutslide: "Cut" };
     this.ctx.status(done[m.kind]);
+    this.offer(m);
   }
   cancelModal(): void {
     const m = this.modal;
@@ -722,17 +770,67 @@ export class EditSession {
     this.mesh.frozen = false;
     this.mesh.restore(m.before);
     this.validateSelection();
-    this.toolHint();
+    if (m.kind === "extrude" || m.kind === "inset") this.selFaces = new Set([...this.selFaces].filter((k) => this.mesh.face(k)));
+    this.ctx.hint(this.tool === "cut" ? "Hover an edge · click to cut · Esc to stop" : null);
     this.redraw();
     this.ctx.changed();
   }
 
+  // ---------- adjusting the last operation ----------
+  private last: { before: Snapshot; run: (v: Vals) => V[][] } | null = null;
+  /** Hand the finished operation over as numbers. */
+  private offer(m: Modal): void {
+    const x = m.extra!, M = this.mesh, r3 = (v: number) => Math.round(v * 1000) / 1000, num = (v: Vals, k: string) => v[k] as number;
+    const pts = () => (this.selMode === "face" ? [...this.selFaces].map((k) => M.face(k)?.idx ?? []) : [...this.selEdges].map((k) => { const e = M.edge(k); return e ? [e.a, e.b] : []; })).map((l) => l.map((i) => M.verts[i]!.clone()));
+    const give = (title: string, params: Param[], values: Vals, run: (v: Vals) => V[][]) => { this.last = { before: m.before, run }; this.ctx.done({ title, params, values }); };
+    const keyed = this.selMode === "face" ? new Set(x.wasFaces as string[]) : new Set(x.wasEdges as string[]);
+    const shift = (fn: (p: V, i: number) => V) => { for (const v of m.verts) M.verts[v]!.copy(fn(m.orig.get(v)!.clone(), v)); M.markDirty(m.verts); M.frozen = true; M.rebuild(); if (this.selMode === "face") this.selFaces = new Set([...keyed].filter((k) => M.face(k))); else this.selEdges = new Set([...keyed].filter((k) => M.edge(k))); const out = pts(); M.frozen = false; return out; };
+    if (m.kind === "move") {
+      const u = fromThreePos(x.delta as V).map(r3);
+      give("Move", [{ key: "x", label: "Move X", kind: "num", step: 0.5, unit: "m" }, { key: "y", label: "Y", kind: "num", step: 0.5, unit: "m" }, { key: "z", label: "Z", kind: "num", step: 0.5, unit: "m" }], { x: u[0]!, y: u[1]!, z: u[2]! }, (v) => { const d = toThreePos([num(v, "x"), num(v, "y"), num(v, "z")]); return shift((p) => p.add(d)); });
+    } else if (m.kind === "scale") {
+      const dir = x.dir as V | null;
+      give(this.selMode === "face" && !dir ? "Taper" : "Scale", [{ key: "f", label: "Size", kind: "num", step: 0.1, min: 0.01 }], { f: r3(x.f as number) }, (v) => shift((p) => { const off = p.sub(m.pivot), f = num(v, "f"); if (dir) off.addScaledVector(dir, off.dot(dir) * (f - 1)); else off.multiplyScalar(f); return off.add(m.pivot); }));
+    } else if (m.kind === "rotate" && x.axis) {
+      const axis = x.axis as V, sg = typeof m.axis === "number" ? -1 : 1;
+      give("Rotate", [{ key: "a", label: "Angle", kind: "num", step: 1, unit: "°", min: -360, max: 360 }], { a: r3(x.deg as number) }, (v) => { const q = new THREE.Quaternion().setFromAxisAngle(axis, THREE.MathUtils.degToRad(num(v, "a")) * sg); return shift((p) => p.sub(m.pivot).applyQuaternion(q).add(m.pivot)); });
+    } else if (m.kind === "extrude") {
+      give("Extrude", [{ key: "d", label: "Distance", kind: "num", step: 0.5, min: 0.01, unit: "m" }, { key: "dir", label: "Direction", kind: "sel", options: [["n", "Along Face"], ["x", "X"], ["y", "Y (Up)"], ["z", "Z"]] }], { d: r3(x.d as number), dir: "n" }, (v) => {
+        const faces = (x.keys as string[]).map((k) => M.face(k)!), way = v.dir === "n" ? null : threeAxis({ x: 0, y: 1, z: 2 }[v.dir as "x"]!);
+        M.frozen = true;
+        const caps = M.extrude(x.keys as string[], 0.01), out = caps.map((c, i) => { const f = faces[i]!, to = way ? way.clone().multiplyScalar(Math.sign(way.dot(f.n)) || 1) : f.n; return c.map((p, j) => M.verts[p]!.copy(M.verts[f.idx[j]!]!).addScaledVector(to, num(v, "d")).clone()); });
+        M.rebuild(); M.frozen = false; return out;
+      });
+    } else if (m.kind === "inset") {
+      give("Inset", [{ key: "w", label: "Border", kind: "num", step: 0.1, min: 0.01, unit: "m" }, { key: "d", label: "Height", kind: "num", step: 0.5, min: 0.01, unit: "m" }], { w: r3(x.width as number), d: r3(x.d as number) }, (v) => {
+        const top = M.insetExtrude(x.face as string, num(v, "w"), num(v, "d")); M.rebuild(); return top ? [top.map((i) => M.verts[i]?.clone()).filter((p): p is V => !!p)] : [];
+      });
+    } else if (m.kind === "bevel") {
+      give("Bevel", [{ key: "w", label: "Width", kind: "num", step: 0.1, min: 0.01, unit: "m" }, { key: "n", label: "Segments", kind: "num", step: 1, min: 1, max: 12 }], { w: r3(x.w as number), n: x.segments as number }, (v) => {
+        for (const [a, b] of x.edges as [V, V][]) { const e = M.edges.find((q) => [q.a, q.b].every((i) => M.verts[i]!.distanceTo(a) < 1e-3 || M.verts[i]!.distanceTo(b) < 1e-3)); if (e && M.bevel(e.key, num(v, "w"), num(v, "n"))) M.rebuild(); }
+        return [];
+      });
+    } else if (m.kind === "slide" && x.dirW) {
+      give("Slide", [{ key: "p", label: "Amount", kind: "num", step: 5, min: 0, max: 98, unit: "%" }], { p: r3((x.frac as number) * 100) }, (v) => { M.slide(m.verts, m.orig, x.dirW as V, num(v, "p") / 100); M.markDirty(m.verts); M.frozen = true; M.rebuild(); const out = pts(); M.frozen = false; return out; });
+    }
+  }
+  /** Do the last operation again with other numbers. */
+  redoOp(v: Vals): void {
+    if (!this.last) return;
+    this.mesh.restore(this.last.before);
+    const pts = this.last.run(v);
+    this.mesh.rebuild(); this.selFaces.clear(); this.selEdges.clear(); this.hoverKey = null;
+    if (pts.length) this.selectPoints(pts);
+    this.changedSinceEnter = true;
+    this.afterShapeChange();
+  }
+
   // ---------- one-shot operations ----------
   bridge(): boolean {
-    if (this.selMode !== "face" || this.selFaces.size !== 2) { this.ctx.status("Select two faces to bridge (Shift+click the second)."); return false; }
+    if (this.selMode !== "face" || this.selFaces.size !== 2) { this.ctx.status("Select two faces first."); return false; }
     const [a, b] = [...this.selFaces];
     this.push();
-    if (!this.mesh.bridge(a!, b!)) { this.undoStack.pop(); this.ctx.status("Can't bridge these faces: they lie on the same flat plane."); return false; }
+    if (!this.mesh.bridge(a!, b!)) { this.undoStack.pop(); this.ctx.status("Those faces can't be bridged."); return false; }
     this.mesh.rebuild();
     this.selFaces.clear();
     this.afterShapeChange();
@@ -744,7 +842,7 @@ export class EditSession {
     if (this.selMode === "face") for (const k of this.selFaces) { const f = this.mesh.face(k); if (f) cells.add(f.cell); }
     else for (const k of this.selEdges) { const e = this.mesh.edge(k); if (e) this.mesh.cellsWith([e.a, e.b]).forEach((c) => cells.add(c)); }
     if (!cells.size) return;
-    if (cells.size >= this.mesh.cells.length) { this.ctx.status("To delete the whole shape, leave edit mode and press Delete."); return; }
+    if (cells.size >= this.mesh.cells.length) { this.ctx.status("That's the whole shape. Press Tab, then Delete."); return; }
     this.push();
     this.mesh.cells = this.mesh.cells.filter((_, i) => !cells.has(i));
     this.mesh.rebuild();
@@ -760,11 +858,7 @@ export class EditSession {
   }
 
   /** Gizmo drags: apply a transform of the selected points relative to where the drag started. */
-  gizmoBegin(): void {
-    this.mesh.frozen = true;
-    this.gizmoStart = { before: this.mesh.snapshot(), verts: this.selectedVerts() };
-    this.gizmoOrig = new Map(this.gizmoStart.verts.map((v) => [v, this.mesh.verts[v]!.clone()]));
-  }
+  gizmoBegin(): void { this.mesh.frozen = true; this.gizmoStart = { before: this.mesh.snapshot(), verts: this.selectedVerts() }; this.gizmoOrig = new Map(this.gizmoStart.verts.map((v) => [v, this.mesh.verts[v]!.clone()])); }
   private gizmoStart: { before: Snapshot; verts: number[] } | null = null;
   private gizmoOrig = new Map<number, V>();
   gizmoApply(fn: (p: V) => V): void {
@@ -779,8 +873,11 @@ export class EditSession {
     if (!this.gizmoStart) return;
     const moved = [...this.gizmoOrig].some(([v, p]) => this.mesh.verts[v] && this.mesh.verts[v]!.distanceTo(p) > 1e-7);
     if (moved) {
-      this.record(this.gizmoStart.before);
-      this.selectPoints(this.selectedCorners(this.selMode));
+      this.undoStack.push(this.gizmoStart.before); this.redoStack = []; this.changedSinceEnter = true;
+      const pts = this.selMode === "face"
+        ? [...this.selFaces].map((k) => this.mesh.face(k)?.idx.map((i) => this.mesh.verts[i]!.clone()) ?? [])
+        : [...this.selEdges].map((k) => { const e = this.mesh.edge(k); return e ? [this.mesh.verts[e.a]!.clone(), this.mesh.verts[e.b]!.clone()] : []; });
+      this.selectPoints(pts);
       this.afterShapeChange();
     }
     this.gizmoStart = null;
@@ -791,10 +888,10 @@ export class EditSession {
     this.redraw();
     this.ctx.changed();
     clearTimeout(this.piecesTimer);
+    this.piecesCount = 0; // not known until it's worked out
     const run = () => {
       if (this.modal || this.mesh.frozen) { this.piecesTimer = window.setTimeout(run, 200); return; }
-      try { this.piecesCount = this.ctx.pieces(this.mesh); } catch { this.piecesCount = -1; }
-      this.ctx.changed();
+      try { this.ctx.pieces(this.mesh, (n) => { this.piecesCount = n; this.ctx.changed(); }); } catch { /* counted when leaving */ }
     };
     this.piecesTimer = window.setTimeout(run, 120);
   }

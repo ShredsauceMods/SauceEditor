@@ -2,8 +2,11 @@ import * as THREE from "three";
 import type { LevelObject } from "@sauce/format";
 import { toThreePos, fromThreePos, toThreeQuat, fromThreeQuat } from "../coords";
 import { EditMesh, type CellStyle } from "./editMesh";
-import { convexHull, outside, type HFace } from "./hull";
-import { decomposeCell, type BoxOut } from "./decompose";
+import { convexHull, outside } from "./hull";
+import type { BoxOut } from "./decompose";
+import { sinkOverlaps } from "./fit";
+import { packBox, packCell, sampleGround, solveNow, unpackBox, type FitJob } from "./jobs";
+import { shapeMemory, type ShapeMemory } from "./shapeMemory";
 
 /** Conversions between level objects (boxes) and edit-mode cells. */
 
@@ -36,7 +39,7 @@ export function inBox(b: BoxOut, p: V, slack = 0): boolean {
  * The same box, described with the axis order and directions closest to a reference rotation
  * (a box can be written 24 ways). Keeps rotations tidy and close to the block it came from.
  */
-function alignBox(b: BoxOut, ref: THREE.Quaternion): BoxOut {
+export function alignBox(b: BoxOut, ref: THREE.Quaternion): BoxOut {
   const m = new THREE.Matrix4().makeRotationFromQuaternion(b.q);
   const ax = [0, 1, 2].map((k) => new THREE.Vector3().setFromMatrixColumn(m, k));
   const rm = new THREE.Matrix4().makeRotationFromQuaternion(ref);
@@ -97,13 +100,30 @@ export interface SourceObj { index: number; obj: LevelObject; box: BoxOut }
  * convex shape (like a roof the editor built earlier) becomes a single cell, otherwise each box is
  * its own cell.
  */
-export function buildEditMesh(srcs: SourceObj[], styleOf: (o: LevelObject) => CellStyle): EditMesh {
+export function buildEditMesh(all: SourceObj[], styleOf: (o: LevelObject) => CellStyle, memory: ShapeMemory = shapeMemory): EditMesh {
   const mesh = new EditMesh();
-  // groups of touching boxes
+  // shapes made here before come back exactly as they were drawn
+  const known = new Set<SourceObj>();
+  for (const f of memory.find(all.map((s) => s.box))) {
+    const from = f.at.map((i) => all[i]!), looks = new Map<number, string>();
+    // repainted only in part: the remembered shape no longer says which part has which look
+    if (from.some((s, i) => { const l = JSON.stringify(styleOf(s.obj)), k = f.mem.styles[i]!; if (!looks.has(k)) looks.set(k, l); return looks.get(k) !== l; })) continue;
+    from.forEach((s) => known.add(s));
+    for (const c of f.mem.cells) {
+      const p: V[] = []; for (let i = 0; i < c.v.length; i += 3) p.push(new THREE.Vector3(c.v[i]!, c.v[i + 1]!, c.v[i + 2]!).applyMatrix4(f.place));
+      const ids = p.map((q) => mesh.addVertex(q)), own = from.filter((_, i) => f.mem.styles[i] === c.style);
+      const cell = mesh.cells[mesh.addCell(ids, from.map((s) => s.index), styleOf((own[0] ?? from[0]!).obj))]!;
+      cell.loops = c.loops.map((l) => l.map((i) => ids[i]!)); cell.dirty = false;
+    }
+  }
+  const srcs = all.filter((s) => !known.has(s));
+  // groups of touching boxes that look the same: one cell has one look, so merging blocks of
+  // different colors or materials would repaint them
+  const look = srcs.map((s) => JSON.stringify(styleOf(s.obj)));
   const parent = srcs.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i]!)));
   for (let i = 0; i < srcs.length; i++) for (let j = i + 1; j < srcs.length; j++) {
-    if (boxesTouch(srcs[i]!.box, srcs[j]!.box)) parent[find(i)] = find(j);
+    if (look[i] === look[j] && boxesTouch(srcs[i]!.box, srcs[j]!.box)) parent[find(i)] = find(j);
   }
   const groups = new Map<number, SourceObj[]>();
   srcs.forEach((s, i) => { const r = find(i); groups.set(r, [...(groups.get(r) ?? []), s]); });
@@ -130,7 +150,7 @@ export function buildEditMesh(srcs: SourceObj[], styleOf: (o: LevelObject) => Ce
  * covers. Push such faces back out (any face that sits just behind a parallel face of another
  * piece, by at most `tol`), so the outline is exact again.
  */
-function unRecess(boxes: BoxOut[], tol: number): BoxOut[] {
+export function unRecess(boxes: BoxOut[], tol: number): BoxOut[] {
   const axes = (b: BoxOut) => [0, 1, 2].map((k) => new THREE.Vector3().setComponent(k, 1).applyQuaternion(b.q));
   const faces = boxes.map((b) => {
     const ax = axes(b);
@@ -187,10 +207,47 @@ export interface CommitCtx {
   /** Boxes of other objects nearby that pieces may poke into (things the shape rests on). */
   statics: BoxOut[];
   localBox: (prefab: string) => THREE.Box3 | null;
+  /** The block behind a source index (so new faces don't land exactly on ones that stay). */
+  srcBox?: (srcIndex: number) => BoxOut | null;
+  /** Most time to spend per part, in ms (live previews can't wait). */
+  limit?: number;
 }
 
-/** Which source objects to remove and which boxes to add for the edited cells. */
-export function commitMesh(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): { remove: Set<number>; add: { box: BoxOut; style: CellStyle }[] } {
+/** A group of touching cells that is solved in one go. */
+interface Chunk { cells: number[]; job: FitJob | null; styles: CellStyle[] }
+export interface CommitPlan { remove: Set<number>; chunks: Chunk[] }
+const CHUNK = 8; // cells solved together; more gets slow
+
+/** The box a cell is, if it is a plain box. */
+function cellBox(mesh: EditMesh, ci: number): BoxOut | null {
+  const c = mesh.cells[ci]!, s = mesh.shapes[ci]!;
+  if (c.v.length !== 8 || s.hull.length !== 6 || s.faces !== s.hull) return null;
+  const n: V[] = []; for (const f of s.hull) if (!n.some((x) => Math.abs(x.dot(f.n)) > 1 - 1e-7)) n.push(f.n);
+  if (n.length !== 3 || Math.abs(n[0]!.dot(n[1]!)) > 1e-5 || Math.abs(n[0]!.dot(n[2]!)) > 1e-5 || Math.abs(n[1]!.dot(n[2]!)) > 1e-5) return null;
+  const x = n[0]!.clone(), y = n[1]!.clone().addScaledVector(x, -n[1]!.dot(x)).normalize(), z = x.clone().cross(y);
+  const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+  const size = new THREE.Vector3(), center = new THREE.Vector3();
+  [x, y, z].forEach((a, k) => { const d = c.v.map((i) => mesh.verts[i]!.dot(a)), lo = Math.min(...d), hi = Math.max(...d); size.setComponent(k, hi - lo); center.addScaledVector(a, (lo + hi) / 2); });
+  return { center, q, size };
+}
+/** Join two boxes that together are exactly one box. */
+function joinBoxes(a: BoxOut, b: BoxOut): BoxOut | null {
+  const m = alignBox(b, a.q);
+  if (Math.abs(m.q.dot(a.q)) < 1 - 1e-8) return null;
+  const d = m.center.clone().sub(a.center).applyQuaternion(a.q.clone().invert());
+  for (let k = 0; k < 3; k++) {
+    const o = [0, 1, 2].filter((x) => x !== k);
+    if (o.some((x) => Math.abs(d.getComponent(x)) > 1e-4 || Math.abs(a.size.getComponent(x) - m.size.getComponent(x)) > 1e-4)) continue;
+    const la = a.size.getComponent(k), lb = m.size.getComponent(k), D = d.getComponent(k);
+    if (Math.abs(Math.abs(D) - (la + lb) / 2) > 1e-4) continue;
+    const size = a.size.clone().setComponent(k, la + lb), off = new THREE.Vector3().setComponent(k, (Math.sign(D) * lb) / 2).applyQuaternion(a.q);
+    return { center: a.center.clone().add(off), q: a.q.clone(), size };
+  }
+  return null;
+}
+
+/** What has to be rebuilt after an edit, split into jobs for the block solver. */
+export function planCommit(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): CommitPlan {
   mesh.rebuild();
   const present = new Set(mesh.cells.flatMap((c) => c.src));
   const dirtySrc = new Set<number>(allSrc.filter((i) => !present.has(i)));
@@ -200,31 +257,61 @@ export function commitMesh(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): { 
     changed = false;
     for (const c of mesh.cells) if (!c.dirty && c.src.some((i) => dirtySrc.has(i))) { c.dirty = true; c.src.forEach((i) => dirtySrc.add(i)); changed = true; }
   }
-  const hulls = mesh.cells.map((c) => {
-    const pts = c.v.map((i) => mesh.verts[i]!);
-    return { pts, faces: convexHull(pts) };
-  });
-  const groundBelow = (p: V) => { const g = ctx.groundAt?.(p.x, p.z); return g != null && p.y <= g - 0.01; };
-  const add: { box: BoxOut; style: CellStyle }[] = [];
-  mesh.cells.forEach((c, ci) => {
-    if (!c.dirty) return;
-    const { pts } = hulls[ci]!;
-    const others = hulls.filter((_, j) => j !== ci);
-    const hiddenPlanes = mesh.hiddenFaces.filter((f) => f.cell === ci);
-    const boxes = decomposeCell(pts, {
-      eps: ctx.eps,
-      allowed: (p) => groundBelow(p) || others.some((h) => outside(h.faces, p) <= 1e-4) || ctx.statics.some((b) => inBox(b, p, 1e-4)),
-      hidden: (f: HFace, P: V[]) => {
-        if (hiddenPlanes.some((h) => h.n.dot(f.n) > 1 - 1e-5 && Math.abs(h.d - f.d) < 1e-3)) return true;
-        const poly = f.idx.map((i) => P[i]!);
-        if (f.n.y < -0.7 && poly.every((p) => { const g = ctx.groundAt?.(p.x, p.z); return g != null && p.y <= g + 0.05; })) return true;
-        const c0 = poly.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / poly.length);
-        const probes = [c0, ...poly.map((p) => p.clone().lerp(c0, 0.02))].map((p) => p.clone().addScaledVector(f.n, 0.02));
-        return ctx.statics.some((b) => probes.every((p) => inBox(b, p, 1e-3)));
-      },
-    });
-    const ref = (c.src.length && ctx.refRotation?.(c.src[0]!)) || new THREE.Quaternion();
-    for (const b of boxes) add.push({ box: alignBox(b, ref), style: c.style });
-  });
-  return { remove: dirtySrc, add };
+  const boxes = mesh.cells.map((c) => new THREE.Box3().setFromPoints(c.v.map((i) => mesh.verts[i]!)));
+  const near = (a: number, b: number) => boxes[a]!.clone().expandByScalar(0.05).intersectsBox(boxes[b]!);
+  const left = new Set(mesh.cells.map((_, i) => i).filter((i) => mesh.cells[i]!.dirty)), chunks: Chunk[] = [];
+  while (left.size) {
+    const first = left.values().next().value!, group = [first]; left.delete(first);
+    for (let k = 0; k < group.length && group.length < CHUNK; k++) for (const j of [...left]) if (group.length < CHUNK && near(group[k]!, j)) { group.push(j); left.delete(j); }
+    const styles: CellStyle[] = [], styleIx = group.map((ci) => { const s = mesh.cells[ci]!.style, key = JSON.stringify(s); let i = styles.findIndex((x) => JSON.stringify(x) === key); if (i < 0) i = styles.push(s) - 1; return i; });
+    if (group.every((ci) => cellBox(mesh, ci))) { chunks.push({ cells: group, job: null, styles }); continue; }
+    const inGroup = new Set(group), pack = (ci: number, solve: boolean, style: number) => {
+      const c = mesh.cells[ci]!, s = mesh.shapes[ci]!, at = new Map(c.v.map((v, k) => [v, k])), loc = (f: typeof s.hull[number]) => ({ n: f.n, d: f.d, idx: f.idx.map((i) => at.get(i)!) }), hull = s.hull.map(loc);
+      return packCell({ pts: c.v.map((i) => mesh.verts[i]!), hull, faces: s.faces === s.hull ? hull : s.faces.map(loc), notches: s.notches.map((l) => l.map((i) => mesh.verts[i]!)), solve, style });
+    };
+    const cells = group.map((ci, k) => pack(ci, true, styleIx[k]!));
+    mesh.cells.forEach((_, ci) => { if (!inGroup.has(ci) && group.some((g) => near(g, ci))) cells.push(pack(ci, false, -1)); });
+    const bb = new THREE.Box3(); group.forEach((ci) => bb.union(boxes[ci]!));
+    const statics = ctx.statics.filter((b) => new THREE.Box3().setFromPoints(boxCorners8(b)).intersectsBox(bb.clone().expandByScalar(0.1)));
+    chunks.push({ cells: group, styles, job: { cells, statics: statics.map(packBox), eps: ctx.eps, ground: ctx.groundAt ? sampleGround(ctx.groundAt, bb) : null } });
+  }
+  return { remove: dirtySrc, chunks };
 }
+export const planJobs = (p: CommitPlan): FitJob[] => p.chunks.flatMap((c) => (c.job ? [c.job] : []));
+
+/** Which source objects to remove and which boxes to add for the edited cells. */
+export function commitMesh(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): { remove: Set<number>; add: { box: BoxOut; style: CellStyle }[]; remember: (final: BoxOut[], memory?: ShapeMemory) => void } {
+  const plan = planCommit(mesh, allSrc, ctx), solved = solveNow(planJobs(plan), ctx.limit);
+  const add: { box: BoxOut; style: CellStyle }[] = [], parts: { from: number; to: number; chunk: Chunk; ix: number[] }[] = [];
+  let k = 0;
+  for (const ch of plan.chunks) {
+    const from = add.length, ix: number[] = [];
+    if (ch.job) for (const r of solved[k++]!) { add.push({ box: unpackBox(r.box), style: ch.styles[r.style]! }); ix.push(r.style); }
+    else {
+      const list = ch.cells.map((ci) => ({ box: cellBox(mesh, ci)!, style: mesh.cells[ci]!.style, look: JSON.stringify(mesh.cells[ci]!.style) }));
+      for (let again = true; again;) { again = false; for (let i = 0; i < list.length && !again; i++) for (let j = i + 1; j < list.length; j++) { const u = list[i]!.look === list[j]!.look && joinBoxes(list[i]!.box, list[j]!.box); if (u) { list[i]!.box = u; list.splice(j, 1); again = true; break; } } }
+      for (const l of list) { add.push({ box: l.box, style: l.style }); ix.push(ch.styles.findIndex((s) => JSON.stringify(s) === l.look)); }
+    }
+    const src = mesh.cells[ch.cells[0]!]!.src[0], ref = (src !== undefined && ctx.refRotation?.(src)) || new THREE.Quaternion();
+    for (let i = from; i < add.length; i++) add[i]!.box = alignBox(add[i]!.box, ref);
+    parts.push({ from, to: add.length, chunk: ch, ix });
+  }
+  if (solved.length) sinkOverlaps(add.map((a) => a.box), [...ctx.statics, ...allSrc.filter((i) => !plan.remove.has(i)).flatMap((i) => ctx.srcBox?.(i) ?? [])]);
+  const verts = mesh.verts.map((v) => v.clone()), cells = mesh.cells.map((c) => ({ v: [...c.v], loops: (c.loops ?? []).map((l) => [...l]) }));
+  return {
+    remove: plan.remove, add,
+    remember: (final, memory = shapeMemory) => {
+      for (const p of parts) {
+        if (!p.chunk.job) continue;
+        const looks = p.chunk.styles.map((s) => JSON.stringify(s));
+        // biggest block first: that's the one a shape is recognised by
+        const order = p.ix.map((_, i) => i).sort((a, b) => vol(final[p.from + b]!) - vol(final[p.from + a]!));
+        memory.add({
+          boxes: order.map((i) => packBox(final[p.from + i]!)), styles: order.map((i) => p.ix[i]!),
+          cells: p.chunk.cells.map((ci) => { const c = cells[ci]!, at = new Map(c.v.map((v, i) => [v, i])); return { v: c.v.flatMap((i) => verts[i]!.toArray()), loops: c.loops.map((l) => l.map((i) => at.get(i)!)), style: looks.indexOf(JSON.stringify(mesh.cells[ci]!.style)) }; }),
+        });
+      }
+    },
+  };
+}
+const vol = (b: BoxOut) => b.size.x * b.size.y * b.size.z;

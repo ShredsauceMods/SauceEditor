@@ -2,7 +2,7 @@
 
 export type Keymap = "blender" | "unity" | "shredsauce";
 export type Tool = "select" | "move" | "rotate" | "scale" | "cut";
-export type SnapMode = "grid" | "surface" | "points";
+export type SnapMode = "grid" | "surface" | "points" | "edges";
 
 export interface Settings {
   keymap: Keymap;
@@ -10,6 +10,8 @@ export interface Settings {
   orientation: "global" | "local";
   pivot: "median" | "individual" | "point";
   snap: { enabled: boolean; mode: SnapMode; move: number; rotate: number; scale: number; alignToSurface: boolean };
+  /** How the level is drawn: outlines, plain gray, or the game's colors. */
+  viewMode: "wire" | "gray" | "color";
   wireframe: boolean;
   /** Edit mode: how far a block may stick out at sharp corners (units). */
   precision: number;
@@ -30,6 +32,16 @@ export interface Settings {
   hoverOutline: boolean;
   showActionBar: boolean;
   showMouseHint: boolean;
+  showShelf: boolean;
+  /** New objects stand upright instead of tilting to the surface. */
+  placeUpright: boolean;
+  /** Sun shadows, and thin lines along block edges, so white blocks on white snow stay readable. */
+  shadows: boolean;
+  edgeLines: boolean;
+  /** Name put on parts you share. */
+  author: string;
+  /** Placed parts become a group (one click selects all of it). */
+  groupParts: boolean;
   selMode: "edge" | "face";
   /** Tool used in edit mode (separate, so the gizmo doesn't cover the edges you want to click). */
   editTool: "select" | "move" | "rotate" | "scale";
@@ -41,6 +53,7 @@ const DEFAULTS: Settings = {
   orientation: "local",
   pivot: "median",
   snap: { enabled: false, mode: "grid", move: 1, rotate: 15, scale: 0.1, alignToSurface: true },
+  viewMode: "color",
   wireframe: false,
   precision: 0.05,
   uiScale: 1,
@@ -56,6 +69,12 @@ const DEFAULTS: Settings = {
   hoverOutline: true,
   showActionBar: true,
   showMouseHint: true,
+  showShelf: true,
+  placeUpright: false,
+  shadows: true,
+  edgeLines: true,
+  author: "",
+  groupParts: true,
   selMode: "face",
   editTool: "select",
 };
@@ -69,6 +88,7 @@ function load(): Settings {
     const s = JSON.parse(raw);
     const out = { ...structuredClone(DEFAULTS), ...s, snap: { ...DEFAULTS.snap, ...(s.snap ?? {}) }, camKeys: { ...DEFAULTS.camKeys, ...(s.camKeys ?? {}) }, keys: { ...(s.keys ?? {}) } };
     if (!["select", "move", "rotate", "scale"].includes(out.tool)) out.tool = "move";
+    if (!s.viewMode) out.viewMode = out.wireframe ? "wire" : "color"; // from before there were three view modes
     return out;
   } catch {
     return structuredClone(DEFAULTS);

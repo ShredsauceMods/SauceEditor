@@ -40,14 +40,14 @@
     } catch { /* extension reloaded or message too large; ignore */ }
   });
 
-  // Top frame only: ask the extension every 2 seconds whether a new test level arrived.
+  // Fast testing (top frame only): ask the extension now and then whether a new test level arrived.
   if (window.top === window) {
     const banner = (title) => {
       const id = "__sauceEditorNote";
       document.getElementById(id)?.remove();
       const d = document.createElement("div");
       d.id = id;
-      d.textContent = `Sauce Editor: new test version of "${title}". Open your test-slot level again from the level list. Alt+Shift+E goes back to the editor.`;
+      d.textContent = `"${title}" is ready. Reopen your test level to ride it. (Alt+Shift+E: back to the editor)`;
       d.style.cssText = "position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:2147483647;background:#e8590c;color:#fff;font:600 14px/1.35 system-ui,sans-serif;padding:10px 16px;border-radius:8px;box-shadow:0 4px 18px rgba(0,0,0,.35);max-width:80vw;text-align:center;pointer-events:none";
       (document.body || document.documentElement).append(d);
       setTimeout(() => d.remove(), 9000);

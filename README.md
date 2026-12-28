@@ -1,150 +1,66 @@
 # Sauce Editor (pre-alpha)
 
-An unofficial level editor for [Shredsauce](https://shredsauce.com/). Not affiliated with Shredsauce.
+A standalone level editor for [Shredsauce](https://shredsauce.com/), plus the tools behind it. Not affiliated with Shredsauce.
 
-## Install
+## Use it
 
-Download from **Releases > Latest build**.
+**<https://shredmods.github.io/SauceEditor/>** in Chrome or Edge. Nothing to install, and your levels stay on your computer.
 
-**Windows:** run `SauceEditor.exe`. If Windows says it protected your PC, click **More info > Run anyway**. The app isn't code-signed yet.
+**Just trying it?** Click **Practice Level** on the start screen.
 
-**Mac:** open `SauceEditor-mac.dmg` and drag Sauce Editor into Applications. If macOS blocks it, click **Done**, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
+1. **Get the helper extension** (link on the start screen). Unzip it, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the folder.
+2. **Get your level:** save it in Shredsauce, click the helper's icon, then **Download**. Open that file in the editor.
+3. **Build.** Click an object on the shelf at the bottom (or press `Space`), then click in the level. `WASD` moves, `Q`/`E` go down and up, right-drag looks, right-click opens a menu, `F3` finds any command.
+4. **Test in Game** (`Ctrl+Enter`). Once: in the helper, pick one of your levels as the **test slot**. Then reopen that level in Shredsauce to ride your edit.
+5. **Keep it:** open the test level in the game's own editor and save it there. That is the only step that uploads anything.
 
-**Linux:** use `SauceEditor-linux.AppImage` or `SauceEditor-linux.deb`.
+**Tabs:** **Terrain**, **Features** and **Level** as in the game's editor, plus **Shape** (`Tab`), which reshapes blocks by their edges and faces.
 
-**Helper extension** (Chrome, Edge, Brave and other Chromium browsers). You need it to capture levels and to test in game.
+**Tools menu:** Extend Slab, Fan Slab, Join Slab Edges, Hinge, Smooth Slabs, Check Slab Joints, Row or Circle, Along a Path, Wire, Rail or Pipe, Snow Chunks, Cut a Hole, Measure. Each shows a live preview: wheel to adjust, `Enter` to add, `Esc` to cancel.
 
-1. Download `SauceEditor-extension.zip` from the same page and unzip it.
-2. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
-3. Click **Load unpacked** and pick the unzipped folder.
-4. Reload Shredsauce if it was already open.
+**Changed your mind about a number?** After most actions a panel at the bottom left keeps the settings you just used. Change them there and it's redone.
 
-## Get a level in
+**My Parts** (last tab on the shelf) saves things to reuse or share. Parts, groups, shapes and backups live in your browser, so **Export** your parts now and then.
 
-1. Open one of your levels in the Shredsauce editor and save it. The helper captures it within a few seconds.
-2. Click the helper's icon, then **Download** on that capture.
-3. Click **Open** in Sauce Editor and pick the zip, or drag it onto the window.
+### Safety
 
-## Test in game
+- The helper stores no API key, password, token or cookies, only a one-way fingerprint of your account ID to recognize your levels.
+- It only swaps the level you picked as test slot, and only when the server says you own it.
+- It takes test levels only from this site's exact address. The site can't read your captures or account, and closing the editor tab ends the test.
+- Parts can only be shared from levels confirmed as yours.
 
-Set up once: click the helper's icon, pick one of your levels under **Test slot** (a throwaway one is best) and tick **Use test slot**.
-
-1. Press **Test in game** in Sauce Editor. The menu next to it picks where you start: the level's start, the middle of your view, or just before the selected feature.
-2. The game tab comes to the front. Open your test-slot level again from the level list. You don't need to reload the page.
-3. Press `Alt+Shift+E` in the game to go back to the editor. You can change this key at `chrome://extensions/shortcuts`.
-
-Only you see the test version, and nothing is uploaded. To keep it, open the test-slot level in the game's own editor while the test slot is on, and save it there.
-
-## Controls
-
-Pick a layout at the top right. On a Mac, use `Cmd` instead of `Ctrl`. You can change any shortcut in **Settings**.
-
-| Action | Shredsauce layout | Blender keys | Unity keys |
-|---|---|---|---|
-| Move camera | `W` `A` `S` `D`, `Q` down, `E` up | Hold right mouse + the same keys | Hold right mouse + the same keys |
-| Turn camera | Right-drag | Middle-drag to orbit | `Alt` + left-drag to orbit |
-| Move object | `G` | `G` | `W` |
-| Rotate object | `R` | `R` | `E` |
-| Scale object | `T` | `S` | `R` |
-| Duplicate | `Ctrl+D` | `Shift+D` or `Ctrl+D` | `Ctrl+D` |
-| Delete | `X` or `Del` | `X` or `Del` | `Del` |
-
-These are the same in every layout:
-
-| Action | Key |
-|---|---|
-| Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` |
-| Save | `Ctrl+S` |
-| Focus on selection | `F` |
-| Repeat last move or rotate on a new copy | `Shift+R` |
-| Select more (same type, color, touching) | `Shift+G` |
-| Mirror | `Ctrl+M` |
-| Drop to ground | `End` |
-| Hide / show only selected / show all | `H` / `Shift+H` / `Alt+H` |
-| Reshape blocks | `Tab` |
-| Test from the start / from here | `Ctrl+T` / `Ctrl+Shift+T` |
-
-While moving, rotating or scaling with a key, press `X`, `Y` or `Z` to lock an axis (twice for the object's own axis), type a number, then press `Enter`. Right-click an object for everything you can do with it.
-
-## Features
-
-- **Objects:** click one in the list, then click in the level, or drag it in.
-- **Build:** makes kickers, quarter pipes and hills out of slabs.
-- **Fans of slabs:** duplicate a slab, rotate the copy, then press **Repeat**. **Set pivot** picks a corner or edge to turn around.
-- **My parts:** select objects and use **More > Save as part** to place them again in any level. Export and import parts as a file.
-- **Snap:** to a grid, to corners, or to the surface under the cursor. Hold `Ctrl` to turn it on or off while you move something.
-- **Axes:** move along the object's own axes or the world's.
-- **Stretch one side:** with **Scale** on and one block selected, drag a blue knob.
-- **Align and spread:** select several objects and use the panel on the right.
-- **Copy and paste:** `Ctrl+C` and `Ctrl+V`, also between levels.
-- **Subtract:** select blocks, then `Shift`+click the cutter last, to cut out doors and windows.
-- **Terrain:** raise, lower, flatten, smooth and paint. `[` and `]` change the brush size, and `Shift` flips raise and lower. The tree tool doesn't work yet.
-- **Outliner:** search, hide and lock objects.
-
-### Reshape blocks
-
-Works on cubes and concrete blocks. Select some and press `Tab`, then pick **Edges** (`2`) or **Faces** (`3`). Drag a face or edge to move it.
-
-| Action | Key |
-|---|---|
-| Extrude a face | `E` (`Shift+E` in the Shredsauce layout) |
-| Inset a face | `I` |
-| Taper a face | `S` (`Shift+S` or `T` in the Shredsauce layout, the **Taper** button with Unity keys) |
-| Bevel an edge | `Ctrl+B`, wheel for a rounder corner |
-| Loop cut | `Ctrl+R`, wheel for more cuts |
-| Slide an edge | `G` `G` |
-| Bridge two faces | `F` |
-| Select an edge loop | `Alt`+click |
-| Delete a part | `X` |
-
-Press `Tab` again when you're done, or **Cancel** to throw the changes away. The shape is rebuilt from the game's blocks. Raise **Precision** for fewer blocks, lower it for sharper corners. To edit the shape again, select its blocks and press `Tab`.
-
-## Privacy
-
-- The helper never stores your API key, password, tokens, cookies, email or account ID. It keeps a hash of your account ID to recognize your levels.
-- It only captures your own levels. Other people's levels are dropped.
-- It only swaps the level you picked as your test slot, and only if the server says you own it.
-- Captures stay in your browser until you download them.
-- Test levels are shared only on your own computer (127.0.0.1). Websites can't read them from there.
-
-The game sends level data to every player's browser, so someone with their own tools can still copy a level. The helper doesn't do that.
-
-## Capture files
-
-Captures download to `Downloads/shredsauce-captures/`. Each zip contains:
-
-| File | What it is |
-|---|---|
-| `levelData.bin` | The level, byte for byte |
-| `meta.json` | Title, description, level ID, dependencies, your note and a summary |
-| `icon.png` | The thumbnail (saves only) |
-
-**Pause capturing** stops new captures. **Export network log** saves the game's last 500 requests: addresses, sizes and field names, with private ones marked `[redacted]`.
-
-## Development
+## For developers
 
 | Folder | What it is |
 |---|---|
-| `apps/editor/` | The editor: TypeScript, Three.js and Tauri (Rust). Models are in `public/models.zip`, see [MODELS.md](apps/editor/public/MODELS.md) |
-| `capture-extension/` | The helper extension. Load this folder unpacked to work on it |
-| `packages/format/` | `@sauce/format`: reads and writes levels byte for byte, with a CLI |
+| `apps/editor/` | Sauce Editor: TypeScript + Three.js. Models, textures and icons are in `apps/editor/public/models.zip` (see `MODELS.md` beside it) |
+| `packages/format/` | `@sauce/format`: reads and writes Shredsauce levels byte for byte, plus the `sauce-format` CLI |
+| `capture-extension/` | The helper extension: test slot and level captures |
 | `packages/catalog/` | Draft mapping from game objects to models and icons |
-| `tools/inspect_level.py` | Inspects and compares captures |
-| `docs/FORMAT.md` | The level format and the game's API |
+| `tools/inspect_level.py` | Python inspector and diff tool for captures |
+| `docs/FORMAT.md` | Everything known about the level format and the game's API |
 
-You need Node.js 20.19+ or 22.12+, and Rust for the desktop app. Linux also needs the packages listed in [build.yml](.github/workflows/build.yml).
+**Icons:** always [Lucide](https://lucide.dev). Editor icons are listed in `apps/editor/src/icons.ts`, the helper's in `capture-extension/src/lib/icons.js`. **Font:** [Inter](https://rsms.me/inter/) (SIL Open Font License).
+
+**The website:** `.github/workflows/pages.yml` builds it on every push to `main`. One-time setup: repo **Settings → Pages → Source: GitHub Actions**.
+If the repo or owner is renamed, or you use your own domain, change the address in `capture-extension/manifest.json` and `isEditorPage` in `capture-extension/src/lib/editor.js`.
+
+To work on it locally you need Node.js 20+:
 
 ```bash
 npm install
 npm test                                        # format library tests
-npm run dev --workspace @sauce/editor           # editor at http://localhost:5173 (no Test in game)
-npm run tauri --workspace @sauce/editor -- dev  # desktop app with hot reload
+npm run dev --workspace @sauce/editor           # editor in a browser at http://localhost:5173 (no test slot)
 ```
 
-### Format library
+## Format library
+
+Needs Node.js 20 or newer.
 
 ```bash
-npm run build --workspace @sauce/format
+npm install
+npm test                      # unit tests, plus every level in test-fixtures/
+npm run build
 node packages/format/dist/cli.js info      capture.zip
 node packages/format/dist/cli.js validate  capture.zip
 node packages/format/dist/cli.js roundtrip capture.zip
@@ -153,26 +69,60 @@ node packages/format/dist/cli.js from-json level.json levelData.bin
 ```
 
 ```ts
-import { readLevel, writeLevel, remoteFeatures } from "@sauce/format";
-const level = readLevel(bytes);
+import { readLevel, writeLevel, validateLevel, remoteFeatures } from "@sauce/format";
+const level = readLevel(bytes);          // objects, terrain, paint; unknown parts kept as-is
 level.objects[0].color = [1, 0.5, 0];
-const out = writeLevel(level);        // an unchanged level comes back byte-identical
-const deps = remoteFeatures(level);   // the save request's remoteFeatures list
+const out = writeLevel(level);           // unchanged levels come back byte-identical
+const deps = remoteFeatures(level);      // the save request's remoteFeatures list, in the game's order
 ```
 
-### Inspect captures
+## The helper extension in detail
 
-Needs Python 3.9+, no packages.
+Works in Chrome, Edge, Brave and other Chromium browsers on Windows, macOS and Linux.
+
+1. Download and unzip this repo.
+2. Open `chrome://extensions` (Edge: `edge://extensions`).
+3. Turn on **Developer mode** (top right).
+4. Click **Load unpacked** and choose the `capture-extension` folder.
+5. Optional: pin the extension so its badge (the number of captures) stays visible.
+
+If Shredsauce was already open, reload its tab once.
+
+## Use it
+
+1. Open one of **your** levels in the Shredsauce level editor.
+2. Save it. The badge count goes up within a few seconds.
+3. Click the extension icon to open the **captures page**.
+4. Write a short note on the capture saying what you changed (for example: “moved one 10x10x10 cube up 1 unit”).
+5. Click **Download** for one capture, or **Download all**. Files go to `Downloads/shredsauce-captures/`.
+
+Each download is a zip containing:
+
+| File | What it is |
+|---|---|
+| `levelData.bin` | The level, byte for byte as the game sent it |
+| `meta.json` | Title, description, urlid, levelType, publish state, dependencies, your note, and a summary |
+| `icon.png` | The level thumbnail (saves only) |
+
+**Pause capturing** stops new captures. **Export network log** saves a redacted list of the game's recent requests (addresses, sizes and field names only), which helps us map how the game loads levels.
+
+### What's protected
+
+- **Never stored:** your API key, `keyUid`/`uid`, cookies, passwords, tokens, session IDs or email. They're removed before anything is saved, and the network log shows only their names, marked `[redacted]`.
+- **Only your levels:** a save capture comes from the game's save request, and you can only save levels you own. A level *download* is kept only if it's one of the levels you've saved while the extension was running. Downloads of anyone else's level are dropped.
+- Everything stays in your browser until you click Download.
+
+> This is a speed bump, not a lock. The game has to send level data to every player's browser, so a determined person with their own tools can always get those bytes. This extension just doesn't help with that.
+
+## Inspect captures
+
+Needs Python 3.9 or newer. No packages to install.
 
 ```bash
-python tools/inspect_level.py summary capture.zip
-python tools/inspect_level.py objects capture.zip --limit 20
-python tools/inspect_level.py objects capture.zip --json objects.json
-python tools/inspect_level.py diff    before.zip after.zip
+python tools/inspect_level.py summary  capture.zip
+python tools/inspect_level.py objects  capture.zip --limit 20
+python tools/inspect_level.py objects  capture.zip --json objects.json
+python tools/inspect_level.py diff     before.zip after.zip
 ```
 
-`summary` also checks that the parsed level can be written back byte for byte.
-
-### Builds
-
-GitHub Actions builds Windows, macOS and Linux apps and the extension zip on every push to `main`, and updates the **Latest build** release. Pushing a `v*` tag makes a normal release.
+`summary` ends with a **rewrite check**: it rebuilds the file from what it parsed and confirms the result matches the original byte for byte.
