@@ -77,7 +77,7 @@ export function boxToObject(b: BoxOut, style: CellStyle, lb: THREE.Box3, id: num
     flag: 1,
     color: style.color ? [...style.color] as [number, number, number] : null,
     concreteType: style.concreteType,
-    unknownByte: 0,
+    data: null,
   };
 }
 
@@ -93,7 +93,7 @@ export function boxesTouch(a: BoxOut, b: BoxOut, slack = 0.01): boolean {
   return true;
 }
 
-export interface SourceObj { index: number; obj: LevelObject; box: BoxOut }
+export interface SourceObj { index: number; obj: LevelObject; box: BoxOut; /** split up by hand: not part of a remembered shape */ loose?: boolean }
 
 /**
  * Edit-mode shape for the selected boxes. Touching boxes are grouped; a group that already forms one
@@ -104,7 +104,7 @@ export function buildEditMesh(all: SourceObj[], styleOf: (o: LevelObject) => Cel
   const mesh = new EditMesh();
   // shapes made here before come back exactly as they were drawn
   const known = new Set<SourceObj>();
-  for (const f of memory.find(all.map((s) => s.box))) {
+  for (const f of memory.find(all.map((s) => s.box), (i) => !!all[i]!.loose)) {
     const from = f.at.map((i) => all[i]!), looks = new Map<number, string>();
     // repainted only in part: the remembered shape no longer says which part has which look
     if (from.some((s, i) => { const l = JSON.stringify(styleOf(s.obj)), k = f.mem.styles[i]!; if (!looks.has(k)) looks.set(k, l); return looks.get(k) !== l; })) continue;
@@ -214,7 +214,7 @@ export interface CommitCtx {
 }
 
 /** A group of touching cells that is solved in one go. */
-interface Chunk { cells: number[]; job: FitJob | null; styles: CellStyle[] }
+interface Chunk { cells: number[]; job: FitJob | null; styles: CellStyle[]; shape: number }
 export interface CommitPlan { remove: Set<number>; chunks: Chunk[] }
 const CHUNK = 8; // cells solved together; more gets slow
 
@@ -260,11 +260,14 @@ export function planCommit(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): Co
   const boxes = mesh.cells.map((c) => new THREE.Box3().setFromPoints(c.v.map((i) => mesh.verts[i]!)));
   const near = (a: number, b: number) => boxes[a]!.clone().expandByScalar(0.05).intersectsBox(boxes[b]!);
   const left = new Set(mesh.cells.map((_, i) => i).filter((i) => mesh.cells[i]!.dirty)), chunks: Chunk[] = [];
+  // cells made from the same objects become one shape, so they're solved (and remembered) together
+  const part = mesh.cells.map((_, i) => i), root = (i: number): number => (part[i] === i ? i : (part[i] = root(part[i]!))), owner = new Map<number, number>();
+  mesh.cells.forEach((c, i) => c.src.forEach((s) => { const o = owner.get(s); if (o === undefined) owner.set(s, i); else part[root(i)] = root(o); }));
   while (left.size) {
     const first = left.values().next().value!, group = [first]; left.delete(first);
-    for (let k = 0; k < group.length && group.length < CHUNK; k++) for (const j of [...left]) if (group.length < CHUNK && near(group[k]!, j)) { group.push(j); left.delete(j); }
+    for (let k = 0; k < group.length && group.length < CHUNK; k++) for (const j of [...left]) if (group.length < CHUNK && root(j) === root(first) && near(group[k]!, j)) { group.push(j); left.delete(j); }
     const styles: CellStyle[] = [], styleIx = group.map((ci) => { const s = mesh.cells[ci]!.style, key = JSON.stringify(s); let i = styles.findIndex((x) => JSON.stringify(x) === key); if (i < 0) i = styles.push(s) - 1; return i; });
-    if (group.every((ci) => cellBox(mesh, ci))) { chunks.push({ cells: group, job: null, styles }); continue; }
+    if (group.every((ci) => cellBox(mesh, ci))) { chunks.push({ cells: group, job: null, styles, shape: root(first) }); continue; }
     const inGroup = new Set(group), pack = (ci: number, solve: boolean, style: number) => {
       const c = mesh.cells[ci]!, s = mesh.shapes[ci]!, at = new Map(c.v.map((v, k) => [v, k])), loc = (f: typeof s.hull[number]) => ({ n: f.n, d: f.d, idx: f.idx.map((i) => at.get(i)!) }), hull = s.hull.map(loc);
       return packCell({ pts: c.v.map((i) => mesh.verts[i]!), hull, faces: s.faces === s.hull ? hull : s.faces.map(loc), notches: s.notches.map((l) => l.map((i) => mesh.verts[i]!)), solve, style });
@@ -273,7 +276,7 @@ export function planCommit(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): Co
     mesh.cells.forEach((_, ci) => { if (!inGroup.has(ci) && group.some((g) => near(g, ci))) cells.push(pack(ci, false, -1)); });
     const bb = new THREE.Box3(); group.forEach((ci) => bb.union(boxes[ci]!));
     const statics = ctx.statics.filter((b) => new THREE.Box3().setFromPoints(boxCorners8(b)).intersectsBox(bb.clone().expandByScalar(0.1)));
-    chunks.push({ cells: group, styles, job: { cells, statics: statics.map(packBox), eps: ctx.eps, ground: ctx.groundAt ? sampleGround(ctx.groundAt, bb) : null } });
+    chunks.push({ cells: group, styles, shape: root(first), job: { cells, statics: statics.map(packBox), eps: ctx.eps, ground: ctx.groundAt ? sampleGround(ctx.groundAt, bb) : null } });
   }
   return { remove: dirtySrc, chunks };
 }
@@ -301,14 +304,16 @@ export function commitMesh(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): { 
   return {
     remove: plan.remove, add,
     remember: (final, memory = shapeMemory) => {
-      for (const p of parts) {
-        if (!p.chunk.job) continue;
-        const looks = p.chunk.styles.map((s) => JSON.stringify(s));
+      for (const id of new Set(parts.map((p) => p.chunk.shape))) {
+        const looks: string[] = [], look = (st: CellStyle) => { const k = JSON.stringify(st); let i = looks.indexOf(k); if (i < 0) i = looks.push(k) - 1; return i; };
+        const mine = parts.filter((p) => p.chunk.shape === id), boxes = mine.flatMap((p) => p.ix.map((st, i) => ({ box: final[p.from + i]!, style: look(p.chunk.styles[st]!) })));
+        if (boxes.length < 2) continue; // it's just a block
         // biggest block first: that's the one a shape is recognised by
-        const order = p.ix.map((_, i) => i).sort((a, b) => vol(final[p.from + b]!) - vol(final[p.from + a]!));
+        boxes.sort((a, b) => vol(b.box) - vol(a.box));
+        const src = mesh.cells[mine[0]!.chunk.cells[0]!]!.src[0], frame = src === undefined ? null : ctx.refRotation?.(src);
         memory.add({
-          boxes: order.map((i) => packBox(final[p.from + i]!)), styles: order.map((i) => p.ix[i]!),
-          cells: p.chunk.cells.map((ci) => { const c = cells[ci]!, at = new Map(c.v.map((v, i) => [v, i])); return { v: c.v.flatMap((i) => verts[i]!.toArray()), loops: c.loops.map((l) => l.map((i) => at.get(i)!)), style: looks.indexOf(JSON.stringify(mesh.cells[ci]!.style)) }; }),
+          boxes: boxes.map((b) => packBox(b.box)), styles: boxes.map((b) => b.style), ...(frame ? { frame: frame.toArray() } : {}),
+          cells: mine.flatMap((p) => p.chunk.cells).map((ci) => { const c = cells[ci]!, at = new Map(c.v.map((v, i) => [v, i])); return { v: c.v.flatMap((i) => verts[i]!.toArray()), loops: c.loops.map((l) => l.map((i) => at.get(i)!)), style: look(mesh.cells[ci]!.style) }; }),
         });
       }
     },

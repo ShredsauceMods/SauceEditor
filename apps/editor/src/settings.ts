@@ -33,6 +33,8 @@ export interface Settings {
   showActionBar: boolean;
   showMouseHint: boolean;
   showShelf: boolean;
+  /** Reshaped blocks look and act like one object. */
+  solidShapes: boolean;
   /** New objects stand upright instead of tilting to the surface. */
   placeUpright: boolean;
   /** Sun shadows, and thin lines along block edges, so white blocks on white snow stay readable. */
@@ -70,6 +72,7 @@ const DEFAULTS: Settings = {
   showActionBar: true,
   showMouseHint: true,
   showShelf: true,
+  solidShapes: true,
   placeUpright: false,
   shadows: true,
   edgeLines: true,

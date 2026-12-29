@@ -7,7 +7,7 @@ export function isEditorPage(sender) {
   if (sender?.frameId !== 0 || !sender.tab) return false;
   try {
     const u = new URL(sender.url || "");
-    return u.origin === "https://shredmods.github.io" && /^\/sauceeditor(\/|$)/i.test(u.pathname);
+    return u.origin === "https://shredsaucemods.github.io" && /^\/sauceeditor(\/|$)/i.test(u.pathname);
   } catch { return false; }
 }
 

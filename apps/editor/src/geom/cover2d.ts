@@ -29,14 +29,14 @@ export interface CoverOpts {
 const dot = (a: P, b: P) => a[0] * b[0] + a[1] * b[1];
 const sub = (a: P, b: P): P => [a[0] - b[0], a[1] - b[1]];
 
-function polyArea(poly: P[]): number {
+export function polyArea(poly: P[]): number {
   let s = 0;
   for (let i = 0; i < poly.length; i++) { const a = poly[i]!, b = poly[(i + 1) % poly.length]!; s += a[0] * b[1] - a[1] * b[0]; }
   return s / 2;
 }
 
 /** Clip a convex polygon to the half-plane n·p ≤ c. */
-function clipPoly(poly: P[], n: P, c: number): P[] {
+export function clipPoly(poly: P[], n: P, c: number): P[] {
   const out: P[] = [];
   for (let i = 0; i < poly.length; i++) {
     const a = poly[i]!, b = poly[(i + 1) % poly.length]!;
@@ -56,7 +56,7 @@ export function rectCorners(r: Rect2): P[] {
   return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([a, b]) => [r.cx + r.ux * a! + vx * b!, r.cy + r.uy * a! + vy * b!] as P);
 }
 
-function rectContains(r: Rect2, p: P, slack = 0): boolean {
+export function rectContains(r: Rect2, p: P, slack = 0): boolean {
   const dx = p[0] - r.cx, dy = p[1] - r.cy;
   const a = dx * r.ux + dy * r.uy, b = -dx * r.uy + dy * r.ux;
   return Math.abs(a) <= r.w / 2 + slack && Math.abs(b) <= r.h / 2 + slack;

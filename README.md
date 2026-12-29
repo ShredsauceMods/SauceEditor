@@ -4,7 +4,7 @@ A standalone level editor for [Shredsauce](https://shredsauce.com/), plus the to
 
 ## Use it
 
-**<https://shredmods.github.io/SauceEditor/>** in Chrome or Edge. Nothing to install, and your levels stay on your computer.
+**<https://shredsaucemods.github.io/SauceEditor/>** in Chrome or Edge. Nothing to install, and your levels stay on your computer.
 
 **Just trying it?** Click **Practice Level** on the start screen.
 
@@ -16,11 +16,15 @@ A standalone level editor for [Shredsauce](https://shredsauce.com/), plus the to
 
 **Tabs:** **Terrain**, **Features** and **Level** as in the game's editor, plus **Shape** (`Tab`), which reshapes blocks by their edges and faces.
 
+**Reshaped blocks act as one object.** Move, turn, stretch or cut them like any block. **Edit > Join into One Shape** does the same for blocks you already have, and **Split into Blocks** undoes it. The outline view (`Shift+Z`) shows the real blocks.
+
 **Tools menu:** Extend Slab, Fan Slab, Join Slab Edges, Hinge, Smooth Slabs, Check Slab Joints, Row or Circle, Along a Path, Wire, Rail or Pipe, Snow Chunks, Cut a Hole, Measure. Each shows a live preview: wheel to adjust, `Enter` to add, `Esc` to cancel.
 
 **Changed your mind about a number?** After most actions a panel at the bottom left keeps the settings you just used. Change them there and it's redone.
 
 **My Parts** (last tab on the shelf) saves things to reuse or share. Parts, groups, shapes and backups live in your browser, so **Export** your parts now and then.
+
+**Trees** are a brush in the Terrain tab: drag to plant, `Shift`-drag to remove.
 
 ### Safety
 
@@ -41,6 +45,8 @@ A standalone level editor for [Shredsauce](https://shredsauce.com/), plus the to
 | `docs/FORMAT.md` | Everything known about the level format and the game's API |
 
 **Icons:** always [Lucide](https://lucide.dev). Editor icons are listed in `apps/editor/src/icons.ts`, the helper's in `capture-extension/src/lib/icons.js`. **Font:** [Inter](https://rsms.me/inter/) (SIL Open Font License).
+
+**Thanks to Gheat1** for working out custom features and trees in the level format, and for shapes that act as one object, join and split, reopening after a reload, and the drawings for objects without pictures.
 
 **The website:** `.github/workflows/pages.yml` builds it on every push to `main`. One-time setup: repo **Settings → Pages → Source: GitHub Actions**.
 If the repo or owner is renamed, or you use your own domain, change the address in `capture-extension/manifest.json` and `isEditorPage` in `capture-extension/src/lib/editor.js`.

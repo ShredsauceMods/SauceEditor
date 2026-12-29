@@ -14,6 +14,9 @@ const types = (f: { name: string; extensions: string[] }): PickType[] => [{ desc
 const cancelled = (e: unknown) => (e as DOMException)?.name === "AbortError";
 /** Files opened or saved on the website, by name, so Save can write to them again. */
 const handles = new Map<string, FileHandle>();
+/** The open file, so Save can write to it again after a reload. */
+export const fileHandle = (path: string | null): unknown => (path && handles.get(path)) || null;
+export function rememberHandle(path: string | null, h: unknown): void { if (path && typeof (h as FileHandle | null)?.createWritable === "function") handles.set(path, h as FileHandle); }
 
 export interface OpenedFile { name: string; path: string | null; bytes: Uint8Array; meta: Record<string, unknown> | null }
 
@@ -99,5 +102,5 @@ export async function sendToTestSlot(bytes: Uint8Array, title: string): Promise<
   const r = await askHelper({ type: "test", title, level: bytes.slice().buffer }, 20000);
   if (!r?.ok) return { ok: false, message: String(r?.message ?? "The helper didn't answer. Try again.") };
   if (!r.slot) return { ok: true, message: "Sent. Now click the helper's icon and pick a test slot." };
-  return { ok: true, message: r.gameOpen ? "Sent. Reopen your test level from the game's level list." : "Sent. Open Shredsauce and your test level." };
+  return { ok: true, message: r.opened ? "Sent. Opening your test level." : r.gameOpen ? "Sent. Reopen your test level from the game's level list." : "Sent. Open Shredsauce and your test level." };
 }

@@ -18,7 +18,12 @@ export interface BuildCtx {
   toScreen: (v: THREE.Vector3) => THREE.Vector2;
   groundAt: (x: number, z: number) => number | null;
   toast: (m: string) => void;
+  /** Ids of everything that belongs with an object: itself, or all blocks of its shape. */
+  unit: (o: LevelObject) => number[];
+  /** Edges of the shape an object is part of, if it is. */
+  segments: (o: LevelObject) => [THREE.Vector3, THREE.Vector3][] | null;
 }
+export interface CutResult { added: LevelObject[]; targets: number[]; cutter: number[]; keep: () => void }
 type V = THREE.Vector3;
 const CUBE = "Objects/Primitives/10x10x10 cube", CONCRETE = "Objects/Primitives/1x1x1 concrete block";
 const COLORS: Record<string, [number, number, number]> = { black: [0.07, 0.07, 0.08], grey: [0.45, 0.46, 0.48], white: [0.94, 0.95, 0.97], blue: [0.12, 0.32, 0.6], red: [0.7, 0.12, 0.1], wood: [0.45, 0.31, 0.19] };
@@ -50,9 +55,9 @@ export function makeBuildTools(ctx: BuildCtx) {
       const hit = ctx.surface(e, o.exclude?.());
       if (!hit) return null;
       if (o.corner && hit.index !== undefined) { // jump to a corner or edge middle close to the mouse
-        const b = ctx.box(ctx.objects()[hit.index]!), m = new THREE.Vector2(e.clientX, e.clientY);
+        const ob = ctx.objects()[hit.index]!, b = ctx.box(ob), segs = ctx.segments(ob) ?? (b ? edgesOf(b) : []), m = new THREE.Vector2(e.clientX, e.clientY);
         let best: V | null = null, bd = 12;
-        for (const [a, z] of b ? edgesOf(b) : []) for (const p of [a, z, a.clone().add(z).multiplyScalar(0.5)]) { const d = ctx.toScreen(p).distanceTo(m); if (d < bd) { bd = d; best = p; } }
+        for (const [a, z] of segs) for (const p of [a, z, a.clone().add(z).multiplyScalar(0.5)]) { const d = ctx.toScreen(p).distanceTo(m); if (d < bd) { bd = d; best = p; } }
         if (best) return best.clone();
       }
       return hit.point.clone();
@@ -393,8 +398,10 @@ export function makeBuildTools(ctx: BuildCtx) {
   }
 
   /** `cut` does the actual cutting (shared with the instant version); this adds the red preview, swap and keep. */
-  function subtract(cut: (cutterId: number, ids: number[]) => { added: LevelObject[]; targets: number[] } | string): ToolSpec | null {
-    const src = blocks();
+  function subtract(cut: (cutterId: number, ids: number[]) => CutResult | string): ToolSpec | null {
+    const all = blocks(), first = new Map<number, LevelObject>();
+    for (const o of all) { const k = Math.min(...ctx.unit(o)), was = first.get(k); first.delete(k); first.set(k, was ?? o); } // one per shape, last picked last
+    const src = [...first.values()];
     if (!need(src.length >= 2, "Select the wall and the block that cuts it.")) return null;
     let k = src.length - 1;
     return {
@@ -404,9 +411,9 @@ export function makeBuildTools(ctx: BuildCtx) {
       buttons: [{ text: "Swap", title: "Cut with another block", run: () => { k = (k + src.length - 1) % src.length; } }],
       done: (n) => `Cut into ${n} blocks`,
       compute: (v): Result => {
-        const c = src[k]!, r = cut(c.id, src.filter((o) => o !== c).map((o) => o.id)), lines = edgesOf(ctx.box(c)!);
+        const c = src[k]!, r = cut(c.id, src.filter((o) => o !== c).flatMap((o) => ctx.unit(o))), lines = ctx.segments(c) ?? edgesOf(ctx.box(c)!);
         if (typeof r === "string") return { objects: [], lines, info: r };
-        return { objects: r.added, replace: v.keep ? r.targets : [...r.targets, c.id], lines, info: `${r.targets.length} block${r.targets.length > 1 ? "s become" : " becomes"} ${r.added.length}` };
+        return { objects: r.added, replace: v.keep ? r.targets : [...r.targets, ...r.cutter], keep: r.keep, lines, info: `${r.targets.length} block${r.targets.length > 1 ? "s become" : " becomes"} ${r.added.length}` };
       },
     };
   }

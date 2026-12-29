@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { Level, LevelObject } from "@sauce/format";
 import { getModel, boxOf, type PrefabModel } from "./models";
 import { toThreePos, toThreeQuat } from "./coords";
+import { Solids, type Solid } from "./solids";
 
 interface Batch { prefab: string; model: PrefabModel; mesh: THREE.InstancedMesh; objects: number[] }
 
@@ -24,31 +25,39 @@ export class LevelView {
   readonly locked = new Set<number>();
   /** Object ids temporarily not drawn (being reshaped in edit mode). */
   readonly suppressed = new Set<number>();
-  private readonly gone = { has: (id: number) => this.hidden.has(id) || this.suppressed.has(id) };
+  /** Shapes made of many blocks, drawn as one. */
+  readonly solids = new Solids();
+  private readonly off = (id: number) => this.hidden.has(id) || this.suppressed.has(id);
+  private readonly gone = { has: (id: number) => this.off(id) || this.solids.covers(id) };
   private wire = false;
 
   constructor() {
     this.group.name = "objects";
     this.selectionLines.name = "selection";
+    this.group.add(this.solids.group);
   }
 
   /** Goes up whenever something drawn changes (shadows are only redone then). */
   version = 0;
   get selectionGroup(): THREE.Group { return this.selectionLines; }
 
+  private turn = 0;
   /** Rebuild everything (after open, add, delete, duplicate, undo). */
   async rebuild(level: Level): Promise<void> {
     this.last = level;
+    const mine = ++this.turn;
     const run = async () => {
+      const models = new Map<string, PrefabModel>();
+      await Promise.all([...new Set(level.objects.map((o) => o.prefab))].map(async (p) => models.set(p, await getModel(p))));
+      if (mine !== this.turn) return; // the level changed again meanwhile: the newer call draws it
       const byPrefab = new Map<string, number[]>();
       level.objects.forEach((o, i) => {
         let list = byPrefab.get(o.prefab);
         if (!list) byPrefab.set(o.prefab, (list = []));
         list.push(i);
       });
-      const models = new Map<string, PrefabModel>();
-      await Promise.all([...byPrefab.keys()].map(async (p) => models.set(p, await getModel(p))));
 
+      this.solids.sync(level);
       for (const b of this.batches.values()) { this.group.remove(b.mesh); b.mesh.dispose(); }
       this.batches.clear();
       this.where = new Array(level.objects.length);
@@ -72,6 +81,7 @@ export class LevelView {
         this.batches.set(prefab, batch);
         this.group.add(mesh);
       }
+      this.solids.draw(level, this.off);
       this.version++;
     };
     this.building = run();
@@ -81,8 +91,9 @@ export class LevelView {
   /** Fast path after moving/rotating/scaling/recoloring existing objects. */
   update(level: Level, indices: Iterable<number>): void {
     this.version++; this.last = level;
-    const touched = new Set<Batch>();
-    for (const i of indices) {
+    const touched = new Set<Batch>(), list = [...indices];
+    list.push(...this.solids.moved(level, list));
+    for (const i of list) {
       const w = this.where[i];
       if (!w) continue;
       writeInstance(w.batch.mesh, w.instance, level.objects[i]!, this.gone, this.mode !== "gray");
@@ -93,13 +104,31 @@ export class LevelView {
       if (b.mesh.instanceColor) b.mesh.instanceColor.needsUpdate = true;
       b.mesh.computeBoundingSphere();
     }
+    this.solids.draw(level, this.off);
   }
+
+  /** The shape object i is a block of, if it's shown as one. */
+  solidAt(level: Level, i: number): Solid | undefined { return this.solids.of(level.objects[i]?.id); }
+  /** Show shapes as one piece, or as the blocks they're made of. */
+  setSolid(on: boolean): void {
+    this.wantSolid = on;
+    const now = on && this.mode !== "wire";
+    if (now === this.solids.on) return;
+    this.solids.on = now;
+    if (!this.last) return;
+    const ids = new Set(this.solids.list.flatMap((s) => s.ids));
+    this.update(this.last, this.last.objects.map((_, i) => i).filter((i) => ids.has(this.last!.objects[i]!.id)));
+  }
+  private wantSolid = true;
 
   /** Nearest object under the ray, skipping hidden (and by default locked) objects and any in `exclude`. */
   pick(ray: THREE.Raycaster, level?: Level, opts: { exclude?: Set<number>; includeLocked?: boolean } = {}):
     { index: number; point: THREE.Vector3; normal: THREE.Vector3 | null } | null {
     const hits = ray.intersectObjects([...this.batches.values()].map((b) => b.mesh), false);
+    const ok = (index: number) => { const id = level?.objects[index]?.id; return !opts.exclude?.has(index) && !(id !== undefined && (this.off(id) || (!opts.includeLocked && this.locked.has(id)))); };
+    const solid = this.solids.hits(ray).find((h) => ok(h.index));
     for (const h of hits) {
+      if (solid && solid.distance < h.distance) break;
       const b = this.batches.get(h.object.name);
       if (!b || h.instanceId === undefined) continue;
       const index = b.objects[h.instanceId]!;
@@ -114,7 +143,7 @@ export class LevelView {
       }
       return { index, point: h.point, normal };
     }
-    return null;
+    return solid ? { index: solid.index, point: solid.point, normal: solid.normal } : null;
   }
 
   /** The model's own bounding box (before position/rotation/scale). */
@@ -132,6 +161,9 @@ export class LevelView {
     const colors = (mode === "gray") !== (this.mode === "gray");
     this.mode = mode; this.wire = mode === "wire"; this.version++;
     for (const b of this.batches.values()) { if (colors) this.recolor(b); this.dress(b); }
+    this.solids.gray = mode === "gray";
+    this.setSolid(this.wantSolid);
+    if (this.last) this.solids.draw(this.last, this.off);
   }
   private dress(b: Batch): void {
     const m = (this.mode === "gray" ? grayOf(b.model) : b.model.material) as THREE.MeshStandardMaterial;
@@ -173,7 +205,10 @@ export class LevelView {
     const EDGES = [[0, 1], [0, 2], [0, 4], [1, 3], [1, 5], [2, 3], [2, 6], [3, 7], [4, 5], [4, 6], [5, 7], [6, 7]] as const;
     const pts: number[] = [];
     let n = 0;
+    const done = new Set<Solid>();
     for (const i of selected) {
+      const s = this.solidAt(level, i);
+      if (s) { if (!done.has(s) && done.size < limit) { done.add(s); for (const [a, b] of s.segments()) pts.push(a.x, a.y, a.z, b.x, b.y, b.z); } continue; }
       if (n++ >= limit) break;
       const c = this.corners(level, i);
       if (c.length !== 8) continue;

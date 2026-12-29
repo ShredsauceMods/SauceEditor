@@ -11,7 +11,7 @@ import { toThreePos, fromThreePos, toThreeQuat, fromThreeQuat, unityEuler, unity
 import { History, clone, type TerrainSnap } from "./history";
 import { heightBrush, paintBrush, slopeTerrain, refreshTerrainMesh, falloff, type BrushShape, type HeightMode } from "./terrainTools";
 import { layerColor } from "./terrain";
-import { openDialog, saveBytes, sendToTestSlot, fromBytes, type OpenedFile } from "./io";
+import { openDialog, saveBytes, sendToTestSlot, fromBytes, type OpenedFile, fileHandle, rememberHandle } from "./io";
 import { settings, saveSettings, DEFAULT_SETTINGS, type Tool } from "./settings";
 import { saveRecovery, dropRecovery, listRecoveries, type Recovery } from "./recovery";
 import { ACTIONS, CAMERA_KEYS, comboOf, prettyCombo, defaultsFor, IS_MAC, type KeyAction } from "./keybinds";
@@ -43,13 +43,16 @@ import { EditMesh } from "./geom/editMesh";
 import { objectBox, boxToObject, buildEditMesh, commitMesh, planCommit, planJobs, boxesTouch, boxCorners8, type CommitCtx } from "./geom/shapeIO";
 import { convexHull, clipPoints } from "./geom/hull";
 import type { BoxOut } from "./geom/decompose";
-import { solveAhead, stopSolving } from "./geom/jobs";
-import { shapeMemory } from "./geom/shapeMemory";
+import { packBox, solveAhead, stopSolving } from "./geom/jobs";
+import { shapeMemory, type ShapeMem } from "./geom/shapeMemory";
+import { meshOf, Solids, type Pose, type ShapeCell, type Solid } from "./solids";
 import { generate, profile, GEN_DEFAULTS, type GenKind, type GenParams } from "./geom/generators";
 import { ToolPanel, type Param, type ToolSpec, type Result, type Vals } from "./toolPanel";
-import { makeBuildTools } from "./buildTools";
+import { makeBuildTools, type CutResult } from "./buildTools";
 import { Groups, type Group } from "./groups";
 import { findOrigin, remember, type Origin } from "./origin";
+import { MAX_TREES, Trees } from "./trees";
+import { keepCamera, keepOpen, lastCamera, lastOpen } from "./session";
 import { MAX_OBJECTS, cleanObject, cleanPart, codeToPart, looksLikeCode, partToCode, partsFile, readPartsFile, type Part } from "./partsCodec";
 import { dbAll, dbDelete, dbGet, dbSet } from "./store";
 import { icon, type IconName } from "./icons";
@@ -254,6 +257,7 @@ const title = () => (file?.meta?.title as string | undefined) || file?.name?.rep
 
 function markDirty(): void { dirty = true; refreshTop(); adjust.check(); scheduleLevelPanel(); scheduleRecovery(); }
 
+const trees = new Trees(); scene.add(trees.group);
 const groups = new Groups(() => level?.objects ?? []);
 /** The group you double-clicked into: clicks pick its single objects until you click elsewhere. */
 let insideGroup: string | null = null;
@@ -262,7 +266,7 @@ let origin: Origin = { mine: false, urlid: "" };
  *  inherit a deleted one's hidden, locked or group state. */
 const usedIds = new Set<number>();
 function newId(): number { const id = newObjectId(level!, usedIds); usedIds.add(id); return id; }
-history.extra = () => { if (toolPanel.active) toolPanel.cancel(); return ({ selection: level ? selectedIds() : [], groups: groups.snapshot() }); };
+history.extra = () => { if (toolPanel.active) toolPanel.cancel(); return ({ selection: level ? selectedIds() : [], groups: groups.snapshot(), loose: [...view.solids.loose] }); };
 
 // ---------- unsaved-work copies ----------
 let recoveryKey = "", recoveryTimer = 0, recoveryWarned = false;
@@ -274,11 +278,35 @@ function scheduleRecovery(): void {
     if (modal || gizmo.dragging || stroke || edit?.modal) { scheduleRecovery(); return; }
     let bytes: Uint8Array;
     try { bytes = writeLevel(level); } catch { return; }
+    keepTab(bytes);
     const ok = await saveRecovery({ key: recoveryKey, name: file?.name ?? "level.bin", title: title(), path: savedPath, meta: file?.meta ?? null, bytes, time: Date.now(), objects: level.objects.length, origin, groups: groups.snapshot() });
     if (!dirty) void dropRecovery(recoveryKey); // saved while this was being written
     else if (!ok && !recoveryWarned) { recoveryWarned = true; toast("Backups are off: browser storage is full or blocked. Save often.", 8000); }
   }, 4000);
 }
+/** Keep a copy for this tab, so a reload brings the level back. */
+function keepTab(bytes: Uint8Array): void {
+  if (level && file) void keepOpen({ file: { ...file, bytes: new Uint8Array() }, bytes, dirty, savedPath, handle: fileHandle(savedPath), recoveryKey, origin, groups: groups.snapshot() });
+}
+/** After a reload: the same level, with its unsaved changes and the same view. */
+async function reopenTab(): Promise<boolean> {
+  const l = await lastOpen();
+  if (!l || level) return false;
+  const cam = lastCamera();
+  if (!(await openFile({ ...l.file, bytes: l.bytes }))) return false;
+  savedPath = l.savedPath; rememberHandle(savedPath, l.handle);
+  if (l.dirty) { if (l.origin) origin = l.origin; recoveryKey = l.recoveryKey; groups.restore(l.groups); markDirty(); }
+  if (cam) rig.pose = cam;
+  afterSelection();
+  status(l.dirty ? "Back where you were. Not saved yet." : "Back where you were");
+  return true;
+}
+window.addEventListener("pagehide", () => { if (level) keepCamera(rig.pose); });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "hidden" || !level) return;
+  keepCamera(rig.pose);
+  if (dirty && !modal && !gizmo.dragging && !stroke && !unitDrag) try { keepTab(writeLevel(level)); } catch { /* the next copy will do */ }
+});
 function clearRecovery(): void { clearTimeout(recoveryTimer); recoveryTimer = 0; if (recoveryKey) void dropRecovery(recoveryKey); }
 async function offerRecovery(): Promise<void> {
   const list = await listRecoveries();
@@ -336,16 +364,18 @@ async function openFile(f: OpenedFile): Promise<boolean> {
     status("Loading…");
     if (terrain) { scene.remove(terrain); terrain.geometry.dispose(); }
     terrain = buildTerrain(lvl); groundVersion++;
+    trees.load(lvl);
     paintTerrain();
     scene.add(terrain);
     await view.rebuild(lvl);
-    view.setMode(settings.viewMode);
+    view.setMode(settings.viewMode); view.setSolid(settings.solidShapes);
     const start = lvl.objects.find((o) => o.prefab === "Objects/PlayerStartPosition");
     const at = start ? toThreePos(start.position) : new THREE.Vector3(0, 400, -1000);
     rig.frame(at.clone().add(new THREE.Vector3(0, -10, 60)), 45);
     rig.orbitTo(1.12, Math.PI);
     afterSelection();
     syncToolbar();
+    keepTab(f.bytes);
     status(`Opened ${f.name}`);
     return true;
   } catch (e) {
@@ -384,7 +414,7 @@ async function doSave(askForPath: boolean): Promise<void> {
     const bytes = writeLevel(level);
     const p = await saveBytes(bytes, name, savedPath, askForPath);
     if (p) savedPath = p;
-    if (p) { dirty = false; clearRecovery(); refreshTop(); groups.addKey(`f:${p}`); if (origin.mine) void remember(level, origin.urlid, origin.urlid || `f:${p}`); toast(`Saved ${p}`); status("Saved"); }
+    if (p) { dirty = false; clearRecovery(); keepTab(bytes); refreshTop(); groups.addKey(`f:${p}`); if (origin.mine) void remember(level, origin.urlid, origin.urlid || `f:${p}`); toast(`Saved ${p}`); status("Saved"); }
   } catch (e) {
     toast(`Save failed: ${(e as Error).message}`, 6000);
   }
@@ -530,10 +560,113 @@ const ctrlHeld = () => keysDown.has("ControlLeft") || keysDown.has("ControlRight
 /** Snapping is on when the toggle is on, or flipped by holding Ctrl. */
 const snapping = () => settings.snap.enabled !== ctrlHeld();
 
+// ---------- shapes made of many blocks count as one object ----------
+/** One thing you can select: an object, or a shape with all its blocks. */
+interface Unit { idx: number[]; solid: Solid | null }
+/** Adds the rest of each shape's blocks, right after the first one. */
+function wholeShapes(idx: Iterable<number>): number[] {
+  const out = new Set<number>();
+  for (const i of idx) { const s = level && view.solidAt(level, i); if (!s) { out.delete(i); out.add(i); } else for (const m of view.solids.members(s)) { out.delete(m); out.add(m); } }
+  return [...out];
+}
+function unitsOf(idx: Iterable<number>): Unit[] {
+  const by = new Map<Solid, Unit>(), out: Unit[] = [];
+  for (const i of idx) {
+    const s = level && view.solidAt(level, i);
+    if (!s) { out.push({ idx: [i], solid: null }); continue; }
+    const u = by.get(s);
+    if (u) u.idx.push(i); else { const n = { idx: [i], solid: s }; by.set(s, n); out.push(n); }
+  }
+  return out;
+}
+const unitCount = () => (view.solids.on && view.solids.list.length ? unitsOf(selected).length : selected.size);
+/** Middle, turn and size of a unit. An object's middle is its position. */
+function poseOfUnit(u: Unit): Pose {
+  if (u.solid) return u.solid.pose();
+  const o = level!.objects[u.idx[0]!]!;
+  return { center: toThreePos(o.position), q: toThreeQuat(o.rotation).normalize(), size: view.localBox(o.prefab)?.getSize(new THREE.Vector3()).multiply(new THREE.Vector3(...o.scale)) ?? new THREE.Vector3() };
+}
+const pointsOf = (u: Unit): THREE.Vector3[] => (u.solid ? u.solid.points() : view.corners(level!, u.idx[0]!));
+/** The turn of the last selected thing: arrows and scaling follow it. */
+function activeTurn(): THREE.Quaternion {
+  const a = activeIndex();
+  if (!level || a < 0) return new THREE.Quaternion();
+  return view.solidAt(level, a)?.pose().q ?? toThreeQuat(level.objects[a]!.rotation).normalize();
+}
+/** Turn a changed shape into blocks and take over from the old ones. Returns the new objects. */
+function solveShape(cells: ShapeCell[], idx: number[], solid: Solid, frame: THREE.Quaternion, limit = 700): LevelObject[] {
+  const lv = level!, styleOf = (st: number) => { const o = lv.objects.find((x) => x.id === solid.ids[Math.max(0, solid.mem.styles.indexOf(st))])!; return { prefab: o.prefab, color: o.color, concreteType: o.concreteType }; };
+  const mesh = meshOf(cells, idx, styleOf);
+  editStatics = staticsNear(mesh.verts, new Set(idx));
+  const r = commitMesh(mesh, idx, { ...commitCtx(), refRotation: () => frame, limit });
+  editStatics = [];
+  const added = r.add.map((a) => boxToObject(a.box, a.style, view.localBox(a.style.prefab) ?? unitBox, newId()));
+  r.remember(added.map((o) => objectBox(o, view.localBox(o.prefab) ?? unitBox)));
+  return added;
+}
+/** Resized shapes get new blocks, so slopes stay smooth. Selects the result. */
+function rebuildStretched(units: Unit[]): void {
+  if (!level) return;
+  const gone = new Set<number>(), fresh: LevelObject[] = [], keep = new Set(selectedIds());
+  for (const u of units) {
+    const s = u.solid;
+    if (!s?.stretch) continue;
+    const frame = s.pose().q, added = solveShape(s.cells(), u.idx, s, frame);
+    s.stretch = null;
+    if (!added.length) continue;
+    s.ids.forEach((id) => { gone.add(id); keep.delete(id); });
+    groups.replaced(s.ids, added.map((o) => o.id));
+    fresh.push(...added);
+  }
+  level.objects = [...fresh, ...level.objects.filter((o) => !gone.has(o.id))];
+  selected.clear();
+  level.objects.forEach((o, i) => { if (keep.has(o.id)) selected.add(i); });
+  fresh.forEach((_, i) => selected.add(i));
+  view.solids.sync(level);
+  view.rebuild(level).then(afterSelection);
+}
+/** Many blocks become one shape. The blocks stay as they are. */
+function joinShape(): void {
+  if (!level) return;
+  const units = unitsOf(selected).filter((u) => u.solid || (isBox(level!.objects[u.idx[0]!]!.prefab) && view.localBox(level!.objects[u.idx[0]!]!.prefab)));
+  if (units.length < 2) { toast("Select 2 or more blocks."); return; }
+  if (units.reduce((n, u) => n + u.idx.length, 0) > 400) { toast("That's too many blocks for one shape. Group them instead."); return; }
+  const frame = activeTurn(), looks: string[] = [], boxes: { box: BoxOut; style: number }[] = [], cells: ShapeMem["cells"] = [];
+  const look = (o: LevelObject) => { const k = JSON.stringify([o.prefab, o.color, o.concreteType]); let i = looks.indexOf(k); if (i < 0) i = looks.push(k) - 1; return i; };
+  history.push("Join shapes", level.objects);
+  for (const u of units) {
+    const objs = u.idx.map((i) => level!.objects[i]!), bx = objs.map((o) => objectBox(o, view.localBox(o.prefab)!));
+    objs.forEach((o, k) => { view.solids.loose.delete(Solids.looseKey(o)); boxes.push({ box: bx[k]!, style: look(o) }); });
+    const list = u.solid ? u.solid.cells().map((c) => ({ ...c, style: look(level!.objects.find((o) => o.id === u.solid!.ids[Math.max(0, u.solid!.mem.styles.indexOf(c.style))])!) }))
+      : (() => { const m = new EditMesh(), o = objs[0]!; m.addCell(boxCorners8(bx[0]!), [0], { prefab: o.prefab, color: null, concreteType: 0 }); m.rebuild(); return [{ pts: m.cells[0]!.v.map((i) => m.verts[i]!), loops: m.cells[0]!.loops!.map((l) => l.map((i) => m.cells[0]!.v.indexOf(i))), style: look(o) }]; })();
+    for (const c of list) cells.push({ v: c.pts.flatMap((p) => p.toArray()), loops: c.loops, style: c.style });
+  }
+  boxes.sort((a, b) => b.box.size.x * b.box.size.y * b.box.size.z - a.box.size.x * a.box.size.y * a.box.size.z);
+  shapeMemory.add({ boxes: boxes.map((b) => packBox(b.box)), styles: boxes.map((b) => b.style), cells, frame: frame.toArray() });
+  saveLoose();
+  redoShapes(); markDirty();
+  status(`Joined ${units.length} into one shape`);
+}
+function splitShape(): void {
+  if (!level) return;
+  const us = unitsOf(selected).filter((u) => u.solid);
+  if (!us.length) { toast("Select a reshaped block first."); return; }
+  history.push("Split shape", level.objects);
+  for (const u of us) for (const i of u.idx) view.solids.loose.add(Solids.looseKey(level.objects[i]!));
+  saveLoose();
+  redoShapes(); markDirty();
+  status(`Split into ${us.reduce((n, u) => n + u.idx.length, 0)} blocks`);
+}
+/** Which blocks form shapes changed: look again. */
+function redoShapes(): void { if (!level) return; view.solids.list.splice(0).forEach((s) => view.solids.forget(s)); view.rebuild(level).then(afterSelection); }
+const saveLoose = () => void dbSet("groups", "loose", [...view.solids.loose].slice(-5000));
+void dbGet<string[]>("groups", "loose").then((l) => { if (Array.isArray(l)) l.forEach((k) => view.solids.loose.add(k)); });
+
 // ---------- groups ----------
 /** Add the rest of each object's group (what was clicked stays last, so it's the active one). */
 function withGroups(idx: number[]): number[] {
   if (!level) return idx;
+  idx = wholeShapes(idx);
   const hitGroups = new Set(idx.map((i) => groups.of(level!.objects[i]!.id)).filter((g): g is Group => !!g));
   if (insideGroup) { if ([...hitGroups].some((g) => g.id === insideGroup) && hitGroups.size === 1) return idx; insideGroup = null; }
   if (!hitGroups.size) return idx;
@@ -542,8 +675,8 @@ function withGroups(idx: number[]): number[] {
 }
 const selectedGroups = () => (level ? [...new Set(selectedIds().map((id) => groups.of(id)).filter((g): g is Group => !!g))] : []);
 async function groupSelection(): Promise<void> {
-  if (!level || selected.size < 2) { toast("Select 2 or more objects."); return; }
-  const n = selected.size;
+  if (!level || unitCount() < 2) { toast("Select 2 or more objects."); return; }
+  const n = unitCount();
   history.push("Group", level.objects);
   const g = groups.make(selectedIds());
   refreshTop(); afterSelection();
@@ -579,6 +712,8 @@ function setSelection(indices: Iterable<number>, mode: SelMode = "set"): void {
   toolPanel.cancel(); adjust.hide();
   if (edit) exitEdit(true);
   if (mode === "set") selected.clear();
+  if (mode === "toggle") { const all = [...indices]; indices = all.length && all.every((i) => !selected.has(i)) ? wholeShapes(all) : all; }
+  else indices = wholeShapes(indices);
   for (const i of indices) {
     if (!level || !level.objects[i]) continue;
     if (mode === "remove") selected.delete(i);
@@ -752,7 +887,7 @@ function placeArmed(e: { clientX: number; clientY: number }): void {
     flag: 1,
     color: isConcrete(armedPrefab) ? [0.7294118, 0.7294118, 0.7294118] : null,
     concreteType: isConcrete(armedPrefab) ? 1 : 0,
-    unknownByte: 0,
+    data: null,
   };
   history.push(`Add ${displayName(armedPrefab)}`, level.objects);
   insertObjects([obj]);
@@ -779,6 +914,9 @@ interface Xform {
   basis0: THREE.Quaternion; // the active object's own orientation
   snapPts: THREE.Vector3[]; // selection's snap points at the start (three space)
   bottom: number; // selection's lowest point minus pivot.y (for surface snap)
+  units: (Unit & Pose)[];
+  /** The last scale factors, and whether shapes were resized (they get new blocks at the end). */
+  f: THREE.Vector3; stretched: boolean;
 }
 const snapper = new PointSnapper();
 
@@ -786,24 +924,26 @@ function beginXform(): Xform | null {
   if (!level || !selected.size) return null;
   const originals = new Map<number, LevelObject>();
   const pivot = new THREE.Vector3();
-  for (const i of selected) { originals.set(i, clone([level.objects[i]!])[0]!); pivot.add(toThreePos(level.objects[i]!.position)); }
-  pivot.multiplyScalar(1 / selected.size);
+  for (const i of selected) originals.set(i, clone([level.objects[i]!])[0]!);
+  const units = unitsOf(selected).map((u) => ({ ...u, ...poseOfUnit(u) }));
+  for (const u of units) pivot.add(u.center);
+  pivot.multiplyScalar(1 / units.length);
   if (pivotOn()) pivot.copy(customPivot!);
-  const a = activeIndex();
-  const basis = a >= 0 ? toThreeQuat(level.objects[a]!.rotation).normalize() : new THREE.Quaternion();
+  const basis = activeTurn();
   const snapPts: THREE.Vector3[] = [];
   let minY = Infinity;
   const all = [...selected];
-  for (const i of all) {
-    const c = view.corners(level, i);
+  for (const u of units) {
+    const c = pointsOf(u);
     for (const p of c) minY = Math.min(minY, p.y);
-    if (all.length <= 40) snapPointsOfBox(c, snapPts);
+    if (units.length <= 40) { if (u.solid) snapPts.push(...c, ...u.solid.segments().map(([a, b]) => a.clone().lerp(b, 0.5))); else snapPointsOfBox(c, snapPts); }
   }
   if (settings.snap.mode === "edges") {
     snapPts.length = 0;
-    for (const i of all.slice(0, 200)) { const o = level.objects[i]!, lb = view.localBox(o.prefab); if (lb && isBox(o.prefab)) topEdgePoints(objectBox(o, lb), snapPts); }
+    for (const u of units) if (u.solid) snapPts.push(...pointsOf(u));
+    for (const i of all.slice(0, 200)) { if (view.solidAt(level, i)) continue; const o = level.objects[i]!, lb = view.localBox(o.prefab); if (lb && isBox(o.prefab)) topEdgePoints(objectBox(o, lb), snapPts); }
   }
-  if (all.length > 40 && settings.snap.mode !== "edges") { // big selection: just its overall box
+  if (units.length > 40 && settings.snap.mode !== "edges") { // big selection: just its overall box
     const box = new THREE.Box3();
     for (const i of all) for (const p of view.corners(level, i)) box.expandByPoint(p);
     const c: THREE.Vector3[] = [];
@@ -816,13 +956,18 @@ function beginXform(): Xform | null {
     const radius = 400;
     level.objects.forEach((o, i) => {
       if (selected.has(i) || view.isHidden(level!, i)) return;
-      if (toThreePos(o.position).distanceTo(pivot) > radius) return;
+      if (toThreePos(o.position).distanceTo(pivot) > radius || view.solidAt(level!, i)) return;
       if (settings.snap.mode === "edges") { const lb = view.localBox(o.prefab); if (lb && isBox(o.prefab)) topEdgePoints(objectBox(o, lb), targets); }
       else snapPointsOfBox(view.corners(level!, i), targets);
     });
   }
+  if (settings.snap.mode === "points" || settings.snap.mode === "edges") for (const s of view.solids.on ? view.solids.list : []) {
+    const at = view.solids.members(s);
+    if (at.some((i) => selected.has(i) || view.isHidden(level!, i))) continue;
+    targets.push(...s.points(), ...(settings.snap.mode === "points" ? s.segments().map(([a, b]) => a.lerp(b, 0.5)) : []));
+  }
   snapper.setTargets(targets);
-  return { before: clone(level.objects), originals, pivot, basis: basis.clone(), basis0: basis, snapPts, bottom: (isFinite(minY) ? minY : pivot.y) - pivot.y };
+  return { units, f: new THREE.Vector3(1, 1, 1), stretched: false, before: clone(level.objects), originals, pivot, basis: basis.clone(), basis0: basis, snapPts, bottom: (isFinite(minY) ? minY : pivot.y) - pivot.y };
 }
 
 /** Snap a free move delta using the current snap mode. `axes` limits which three.js axes may change. */
@@ -849,7 +994,7 @@ function snapDelta(x: Xform, delta: THREE.Vector3, axes: [boolean, boolean, bool
 }
 
 /** Do objects swing around the pivot (median of several, or a picked point) rather than turning in place? */
-const pivotMoves = (x: Xform) => (settings.pivot !== "individual" && x.originals.size > 1) || pivotOn();
+const pivotMoves = (x: Xform) => (settings.pivot !== "individual" && x.units.length > 1) || pivotOn();
 
 function applyTranslate(x: Xform, delta: THREE.Vector3): void {
   if (!level) return;
@@ -857,17 +1002,30 @@ function applyTranslate(x: Xform, delta: THREE.Vector3): void {
 }
 function applyRotate(x: Xform, dq: THREE.Quaternion): void {
   if (!level) return;
-  for (const [i, o] of x.originals) {
-    const obj = level.objects[i]!;
-    if (pivotMoves(x)) obj.position = fromThreePos(toThreePos(o.position).sub(x.pivot).applyQuaternion(dq).add(x.pivot));
+  for (const u of x.units) turnUnit(x, u, dq, pivotMoves(x) ? x.pivot : u.solid ? u.center : null);
+}
+function turnUnit(x: Xform, u: Unit, dq: THREE.Quaternion, around: THREE.Vector3 | null): void {
+  for (const i of u.idx) {
+    const obj = level!.objects[i]!, o = x.originals.get(i)!;
+    if (around) obj.position = fromThreePos(toThreePos(o.position).sub(around).applyQuaternion(dq).add(around));
     obj.rotation = fromThreeQuat(dq.clone().multiply(toThreeQuat(o.rotation)));
   }
+}
+/** Resize a shape along these axes. Its blocks are remade when the change is done. */
+function stretchUnit(x: Xform, u: Unit, f: THREE.Vector3, basis: THREE.Quaternion, around: THREE.Vector3): void {
+  const one = new THREE.Vector3(1, 1, 1), at = (p: THREE.Vector3, q: THREE.Quaternion, v: THREE.Vector3) => new THREE.Matrix4().compose(p, q, v);
+  const g = new THREE.Vector3(...f.toArray().map((v) => (Math.abs(v) < 1e-3 ? 1e-3 : v)) as [number, number, number]);
+  u.solid!.stretch = at(around, basis, g).multiply(at(around, basis, one).invert());
+  x.stretched = g.distanceToSquared(one) > 1e-12;
 }
 /** Scale by factors along the axes of `x.basis` (the active object's own axes). */
 function applyScale(x: Xform, f: THREE.Vector3): void {
   if (!level) return;
   const inv = x.basis.clone().invert();
-  for (const [i, o] of x.originals) {
+  x.f.copy(f);
+  for (const u of x.units) {
+    if (u.solid) { const own = !pivotMoves(x); stretchUnit(x, u, f, own && x.units.length > 1 ? u.q : x.basis, own ? u.center : x.pivot); continue; }
+    const i = u.idx[0]!, o = x.originals.get(i)!;
     const obj = level.objects[i]!;
     obj.scale = [o.scale[0] * f.x, o.scale[1] * f.y, o.scale[2] * f.z];
     if (pivotMoves(x)) {
@@ -932,20 +1090,21 @@ function repeatLast(n = 1): void {
   status(`Added ${all.length}`);
 }
 
-function endXform(x: Xform, label: string, record = true): void {
+function endXform(x: Xform, label: string, record = true, offer = true): void {
   snapMarker.visible = false;
-  rememberXform(x.originals);
+  if (x.stretched) lastXform = null; else rememberXform(x.originals);
   if (record) history.push(label, x.before);
+  if (x.stretched) rebuildStretched(x.units); else for (const u of x.units) if (u.solid) u.solid.stretch = null;
   markDirty();
   placeGizmo();
   renderProps();
   refreshActions();
-  if (record && !adjust.busy) adjustXform(x, label);
+  if (record && offer && !adjust.busy) adjustXform(x, label);
 }
 /** Offer the move, turn or resize just made as numbers. */
 function adjustXform(x: Xform, label: string): void {
   if (!level) return;
-  const a = activeIndex(), was = x.originals.get(a), now = level.objects[a];
+  const a = [...x.originals.keys()].pop()!, was = x.originals.get(a), now = level.objects[a];
   if (!was || !now) return;
   const op = { stamp: () => history.stamp, title: label };
   const again = (apply: (y: Xform) => void) => {
@@ -972,7 +1131,7 @@ function adjustXform(x: Xform, label: string): void {
       redo: (v) => again((y) => applyRotate(y, new THREE.Quaternion().setFromAxisAngle(axis, THREE.MathUtils.degToRad(v.angle as number)))) });
   } else if (label === "Scale") {
     const own = Math.abs(x.basis.dot(x.basis0)) > 1 - 1e-6;
-    const f = own ? now.scale.map((v, k) => r3(was.scale[k] ? v / was.scale[k]! : 1)) : null;
+    const f = own ? x.f.toArray().map(r3) : null;
     if (!f) return; // sized along the world's axes: the numbers on the right say it better
     adjust.show({ ...op, params: n3([["x", "Scale X", 1], ["y", "Y", 1], ["z", "Z", 1]], { step: 0.1 }), values: { x: f[0]!, y: f[1]!, z: f[2]! },
       redo: (v) => again((y) => applyScale(y, new THREE.Vector3(v.x as number, v.y as number, v.z as number))) });
@@ -982,6 +1141,7 @@ function cancelXform(x: Xform): void {
   if (!level) return;
   snapMarker.visible = false;
   for (const [i, o] of x.originals) level.objects[i] = o;
+  for (const u of x.units) if (u.solid) u.solid.stretch = null;
   previewXform(x);
   placeGizmo();
 }
@@ -1027,12 +1187,11 @@ function placeGizmo(): void {
     return;
   }
   if (!level || !selected.size || modal || armedPrefab || toolPanel.active) { gizmo.place(null, new THREE.Quaternion()); return; }
-  const pivot = new THREE.Vector3();
-  for (const i of selected) pivot.add(toThreePos(level.objects[i]!.position));
-  pivot.multiplyScalar(1 / selected.size);
+  const pivot = new THREE.Vector3(), units = unitsOf(selected);
+  for (const u of units) pivot.add(poseOfUnit(u).center);
+  pivot.multiplyScalar(1 / units.length);
   if (pivotOn()) pivot.copy(customPivot!);
-  const a = activeIndex();
-  const q = settings.orientation === "local" || settings.tool === "scale" ? toThreeQuat(level.objects[a]!.rotation).normalize() : new THREE.Quaternion();
+  const q = settings.orientation === "local" || settings.tool === "scale" ? activeTurn() : new THREE.Quaternion();
   gizmo.place(pivot, q);
 }
 function applyGizmoSnap(): void {
@@ -1088,7 +1247,7 @@ gizmo.onChange = () => {
 gizmo.onEnd = () => {
   if (edit) { edit.gizmoEnd(); hint(null); placeGizmo(); return; }
   if (!gx) return;
-  const changed = [...gx.originals].some(([i, o]) => JSON.stringify(level!.objects[i]) !== JSON.stringify(o));
+  const changed = gx.stretched || [...gx.originals].some(([i, o]) => JSON.stringify(level!.objects[i]) !== JSON.stringify(o));
   endXform(gx, ({ translate: "Move", rotate: "Rotate", scale: "Scale" } as const)[gizmo.tc.mode], changed);
   gx = null;
   hint(null);
@@ -1136,6 +1295,8 @@ function updateModal(e?: PointerEvent): void {
   const x = m.x;
   const typed = m.typed !== "" && m.typed !== "-" && m.typed !== "." ? parseFloat(m.typed) : null;
   for (const [i, o] of x.originals) level.objects[i] = clone([o])[0]!;
+  for (const u of x.units) if (u.solid) u.solid.stretch = null;
+  x.stretched = false;
   let label = "";
 
   if (m.kind === "grab") {
@@ -1231,6 +1392,7 @@ canvas.addEventListener("pointerdown", (e) => { if (modal && e.button === 2) { e
 function duplicate(thenGrab: boolean): void {
   if (!level || !selected.size) return;
   if ([...selected].every((i) => level!.objects[i]!.prefab === START)) { toast("Only one player start per level."); return; }
+  const count = unitCount();
   history.push("Duplicate", level.objects);
   const ids = new Set(level.objects.map((o) => o.id));
   dupRefs.clear();
@@ -1245,15 +1407,16 @@ function duplicate(thenGrab: boolean): void {
   level.objects.unshift(...copies);
   selected.clear();
   copies.forEach((_, i) => selected.add(i));
+  const n = count;
   view.rebuild(level).then(() => { afterSelection(); if (thenGrab) startModal("grab", true); });
   markDirty();
-  status(`Duplicated ${copies.length}`);
+  status(`Duplicated ${n}`);
 }
 
 function deleteSelection(): void {
   if (!level || !selected.size) return;
-  history.push(`Delete ${selected.size}`, level.objects);
-  const n = selected.size;
+  const n = unitCount();
+  history.push(`Delete ${n}`, level.objects);
   level.objects = level.objects.filter((_, i) => !selected.has(i));
   selected.clear();
   view.rebuild(level).then(afterSelection);
@@ -1266,7 +1429,7 @@ function copySelection(): void {
   clipboard = clone([...selected].sort((a, b) => a - b).map((i) => level!.objects[i]!));
   clipIds = clipboard.map((o) => o.id);
   void navigator.clipboard?.writeText(`Sauce Editor: ${clipboard.length} object${clipboard.length === 1 ? "" : "s"}`).catch(() => {}); // so Ctrl+V doesn't bring back an older part code
-  status(`Copied ${clipboard.length}`);
+  status(`Copied ${unitCount()}`);
 }
 function paste(atCursor = false): void {
   if (!level || !clipboard.length) return;
@@ -1302,18 +1465,22 @@ function undo(redo = false): void {
   const curTerrain = (t: TerrainSnap): TerrainSnap => ({
     heights: t.heights ? new Float32Array(lv.heightmap.heights) : undefined,
     weights: t.weights ? new Float32Array(lv.paint.weights) : undefined,
+    trees: t.trees && [...lv.trees],
   });
   const s = redo ? history.redo(level.objects, curTerrain) : history.undo(level.objects, curTerrain);
   if (!s) return;
   const keep = new Set(s.extra?.selection ?? selectedIds());
   level.objects = s.objects;
-  if (s.extra) groups.restore(s.extra.groups);
+  if (s.extra) { groups.restore(s.extra.groups); view.solids.setLoose(s.extra.loose); }
   selected.clear();
   level.objects.forEach((o, i) => { if (keep.has(o.id)) selected.add(i); });
   if (s.terrain && terrain) {
     if (s.terrain.heights) level.heightmap.heights.set(s.terrain.heights);
     if (s.terrain.weights) level.paint.weights.set(s.terrain.weights);
-    groundVersion++, refreshTerrainMesh(terrain, level, null, !!s.terrain.weights);
+    if (s.terrain.trees) { level.trees = s.terrain.trees; trees.load(level); }
+    groundVersion++;
+    if (s.terrain.heights || s.terrain.weights) refreshTerrainMesh(terrain, level, null, !!s.terrain.weights);
+    if (ptab === "tool") renderProps();
   }
   view.rebuild(level).then(afterSelection);
   markDirty();
@@ -1334,14 +1501,14 @@ function setLocked(ids: number[], lock: boolean): void {
   afterSelection();
 }
 const selectedIds = () => [...selected].map((i) => level!.objects[i]!.id);
-function hideSelected(): void { if (level && selected.size) { const n = selected.size; setHidden(selectedIds(), true); status(`Hid ${n}. Alt+H shows all.`); } }
+function hideSelected(): void { if (level && selected.size) { const n = unitCount(); setHidden(selectedIds(), true); status(`Hid ${n}. Alt+H shows all.`); } }
 function unhideAll(): void { if (level) { setHidden([...view.hidden], false); status("All shown"); } }
 function isolate(): void {
   if (!level || !selected.size) return;
   setHidden(level.objects.filter((_, i) => !selected.has(i)).map((o) => o.id), true);
   status("Others hidden. Alt+H shows all.");
 }
-function lockSelected(): void { if (level && selected.size) { const n = selected.size; setLocked(selectedIds(), true); status(`Locked ${n}. Unlock in the In level tab.`); } }
+function lockSelected(): void { if (level && selected.size) { const n = unitCount(); setLocked(selectedIds(), true); status(`Locked ${n}. Unlock in the In level tab.`); } }
 
 const selectable = (i: number) => !!level && !view.isHidden(level, i) && !view.isLocked(level, i);
 function selectAll(): void { if (level) setSelection(level.objects.map((_, i) => i).filter(selectable)); }
@@ -1357,8 +1524,11 @@ function selectSimilar(): void {
 function resetRotation(): void {
   if (!level || !selected.size) return;
   history.push("Reset rotation", level.objects);
-  for (const i of selected) {
-    const o = level.objects[i]!;
+  const x = beginXform()!;
+  for (const u of x.units) if (u.solid) turnUnit(x, u, u.q.clone().invert(), u.center);
+  for (const u of x.units) {
+    if (u.solid) continue;
+    const i = u.idx[0]!, o = level.objects[i]!;
     const before = view.center(level, i);
     o.rotation = [0, 0, 0, 1];
     view.update(level, [i]);
@@ -1378,8 +1548,9 @@ function dropToGround(): void {
   const rc = new THREE.Raycaster();
   const ex = new Set(selected);
   let moved = 0;
-  for (const i of selected) {
-    const c = view.corners(level, i);
+  const units = unitsOf(selected);
+  for (const u of units) {
+    const c = pointsOf(u);
     if (!c.length) continue;
     const box = new THREE.Box3().setFromPoints(c);
     const center = box.getCenter(new THREE.Vector3());
@@ -1387,29 +1558,24 @@ function dropToGround(): void {
     // the ground is tested under the middle (so features can sit into a slope) ...
     if (terrain) { rc.set(new THREE.Vector3(center.x, box.min.y + 0.05, center.z), new THREE.Vector3(0, -1, 0)); const h = rc.intersectObject(terrain, false)[0]; if (h) best = h.distance; }
     // ... and other objects under the whole footprint, so it rests on whatever it touches first
-    const lb = view.localBox(level.objects[i]!.prefab);
-    const ob = lb && objectBox(level.objects[i]!, lb);
-    const n = selected.size > 40 ? 1 : selected.size > 8 ? 3 : 5;
-    const inv = ob && ob.q.clone().invert(), half = ob && ob.size.clone().multiplyScalar(0.5);
-    const local = ob && new THREE.Box3(half!.clone().negate(), half!.clone());
+    const parts = u.idx.map((i) => { const lb = view.localBox(level!.objects[i]!.prefab), ob = lb && objectBox(level!.objects[i]!, lb), half = ob && ob.size.clone().multiplyScalar(0.5); return ob && { ob, inv: ob.q.clone().invert(), local: new THREE.Box3(half!.clone().negate(), half!.clone()) }; }).filter((x) => !!x);
+    const n = units.length > 40 ? 1 : units.length > 8 ? 3 : u.solid ? 7 : 5;
     for (let gx = 0; gx < n; gx++) for (let gz = 0; gz < n; gz++) {
       const f = (k: number) => (n === 1 ? 0.5 : 0.02 + (0.96 * k) / (n - 1));
       const x = box.min.x + (box.max.x - box.min.x) * f(gx), z = box.min.z + (box.max.z - box.min.z) * f(gz);
-      let y = box.min.y;
-      if (ob) { // the underside of the (possibly tilted) box at this spot
+      let y = parts.length ? Infinity : box.min.y;
+      for (const { ob, inv, local } of parts) { // the underside of the (possibly tilted) box at this spot
         const o = new THREE.Vector3(x, box.min.y - 1, z);
-        const hit = new THREE.Ray(o.clone().sub(ob.center).applyQuaternion(inv!), new THREE.Vector3(0, 1, 0).applyQuaternion(inv!)).intersectBox(local!, new THREE.Vector3());
-        if (!hit) continue;
-        y = hit.applyQuaternion(ob.q).add(ob.center).y;
+        const hit = new THREE.Ray(o.clone().sub(ob.center).applyQuaternion(inv), new THREE.Vector3(0, 1, 0).applyQuaternion(inv)).intersectBox(local, new THREE.Vector3());
+        if (hit) y = Math.min(y, hit.applyQuaternion(ob.q).add(ob.center).y);
       }
+      if (!isFinite(y)) continue;
       rc.set(new THREE.Vector3(x, y + 0.05, z), new THREE.Vector3(0, -1, 0));
       const oh = view.pick(rc, level, { exclude: ex, includeLocked: true });
       if (oh) best = Math.min(best, oh.point.distanceTo(rc.ray.origin));
     }
     if (!isFinite(best)) continue;
-    const p = toThreePos(level.objects[i]!.position);
-    p.y -= best - 0.05;
-    level.objects[i]!.position = fromThreePos(p);
+    for (const i of u.idx) level.objects[i]!.position[1] -= best - 0.05;
     moved++;
   }
   view.update(level, selected);
@@ -1420,31 +1586,31 @@ function dropToGround(): void {
 
 /** Align selected objects' boxes along a game axis (0 X, 1 Y, 2 Z). */
 function align(axis: number, where: "min" | "center" | "max"): void {
-  if (!level || selected.size < 2) return;
+  if (!level || unitCount() < 2) return;
   history.push(`Align ${"XYZ"[axis]} ${where}`, level.objects);
-  const info = [...selected].map((i) => {
-    const pts = view.corners(level!, i).map((p) => fromThreePos(p)[axis]!);
+  const info = unitsOf(selected).map((u) => {
+    const pts = pointsOf(u).map((p) => fromThreePos(p)[axis]!);
     const lo = Math.min(...pts), hi = Math.max(...pts);
-    return { i, lo, hi, c: (lo + hi) / 2 };
+    return { u, lo, hi, c: (lo + hi) / 2 };
   });
   const lo = Math.min(...info.map((d) => d.lo)), hi = Math.max(...info.map((d) => d.hi));
   for (const d of info) {
     const shift = where === "min" ? lo - d.lo : where === "max" ? hi - d.hi : (lo + hi) / 2 - d.c;
-    level.objects[d.i]!.position[axis] += shift;
+    for (const i of d.u.idx) level.objects[i]!.position[axis] += shift;
   }
   view.update(level, selected);
   afterSelection();
   markDirty();
 }
 function distribute(axis: number): void {
-  if (!level || selected.size < 3) return;
+  if (!level || unitCount() < 3) return;
   history.push(`Distribute ${"XYZ"[axis]}`, level.objects);
-  const info = [...selected].map((i) => {
-    const pts = view.corners(level!, i).map((p) => fromThreePos(p)[axis]!);
-    return { i, c: (Math.min(...pts) + Math.max(...pts)) / 2 };
+  const info = unitsOf(selected).map((u) => {
+    const pts = pointsOf(u).map((p) => fromThreePos(p)[axis]!);
+    return { u, c: (Math.min(...pts) + Math.max(...pts)) / 2 };
   }).sort((a, b) => a.c - b.c);
   const first = info[0]!.c, last = info[info.length - 1]!.c, step = (last - first) / (info.length - 1);
-  info.forEach((d, k) => { level!.objects[d.i]!.position[axis] += first + step * k - d.c; });
+  info.forEach((d, k) => { for (const i of d.u.idx) level!.objects[i]!.position[axis] += first + step * k - d.c; });
   view.update(level, selected);
   afterSelection();
   markDirty();
@@ -1501,6 +1667,7 @@ window.addEventListener("keydown", (e) => {
   if (ctrl && (k === "KeyT" || k === "Enter")) { e.preventDefault(); doTest(e.shiftKey ? "here" : "start"); return; }
   if (ctrl && k === "KeyZ") { e.preventDefault(); undo(e.shiftKey); return; }
   if (ctrl && k === "KeyY") { e.preventDefault(); undo(true); return; }
+  if (e.shiftKey && k === "Space" && !modal && !edit?.modal && !("full" in settings.keys)) { e.preventDefault(); toggleFull(); return; }
   if (k === "F3" && !modal && !edit?.modal && !("search" in settings.keys)) { e.preventDefault(); findCommand(); return; }
   if (!level) return;
 
@@ -1643,6 +1810,32 @@ function endScrub(): void {
   if (TRANSFORMS.has(st.label)) rememberXform(st.was);
   markDirty(); afterSelection();
 }
+/** Position, rotation and size of shapes (and anything selected with them). */
+type UnitEdit = "Move" | "Rotate" | "Size";
+let unitDrag: { x: Xform; kind: UnitEdit } | null = null;
+function editUnits(kind: UnitEdit, k: number, f: (old: number) => number, live: boolean): void {
+  if (!level) return;
+  const x = unitDrag?.x ?? beginXform();
+  if (!x) return;
+  for (const [i, o] of x.originals) level.objects[i] = clone([o])[0]!;
+  x.stretched = false;
+  for (const u of x.units) {
+    if (u.solid) u.solid.stretch = null;
+    const o = level.objects[u.idx[0]!]!;
+    if (kind === "Move") { const c = fromThreePos(u.center), d = f(c[k]!) - c[k]!; for (const i of u.idx) level.objects[i]!.position[k] += d; }
+    else if (kind === "Rotate") { const e = unityEuler(fromThreeQuat(u.q)); e[k] = f(e[k]!); const q = toThreeQuat(unityQuatFromEuler(e)); if (u.solid) turnUnit(x, u, q.multiply(u.q.clone().invert()), u.center); else o.rotation = fromThreeQuat(q); }
+    else {
+      const was = Math.abs(u.size.getComponent(k)), n = f(was) / was;
+      if (!(n > 0) || !isFinite(n)) continue;
+      if (u.solid) stretchUnit(x, u, new THREE.Vector3(1, 1, 1).setComponent(k, n), u.q, u.center); else o.scale[k] = o.scale[k]! * n;
+    }
+  }
+  x.stretched = x.units.some((u) => !!u.solid?.stretch);
+  view.update(level, x.originals.keys()); view.showSelection(level, selected);
+  if (live) { unitDrag = { x, kind }; placeGizmo(); return; }
+  endXform(x, kind, true, false);
+}
+function endUnits(): void { if (!unitDrag) return; const d = unitDrag; unitDrag = null; endXform(d.x, d.kind, true, false); afterSelection(); }
 const toHex = (c: [number, number, number]) => "#" + c.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, "0")).join("");
 const fromHex = (h: string): [number, number, number] => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) as [number, number, number];
 const same = (vals: number[]) => (vals.every((v) => Math.abs(v - vals[0]!) < 1e-4) ? vals[0]! : null);
@@ -1676,15 +1869,24 @@ function renderObjectProps(body: HTMLElement): void {
   if (!level) return;
   const idx = [...selected], objs = idx.map((i) => level!.objects[i]!), first = level.objects[activeIndex()]!;
   const types = new Set(objs.map((o) => o.prefab)), gs = selectedGroups();
+  const units = unitsOf(selected), solid = units.some((u) => u.solid), shape = units.length === 1 ? units[0]!.solid : null;
   const name = gs.length === 1 ? gs[0]!.name : first.prefab === START ? "Player Start" : types.size === 1 ? displayName(first.prefab) : "Mixed";
-  body.append(panelName(gs.length === 1 ? "category" : "box", name, idx.length > 1 ? `${idx.length.toLocaleString()} selected` : "", idx.length === 1 ? `${first.prefab} · id ${first.id}` : ""));
+  body.append(panelName(gs.length === 1 ? "category" : "box", name, shape ? `${idx.length} blocks` : units.length > 1 ? `${units.length.toLocaleString()} selected` : "", idx.length === 1 ? `${first.prefab} · id ${first.id}` : ""));
   if (idx.length === 1 && view.isPlaceholder(first.prefab)) body.append(Object.assign(document.createElement("div"), { className: "warn", textContent: "No model yet: shown as a box." }));
 
   const xyz = (label: string, make: (k: number) => HTMLElement) => fgroup(...[0, 1, 2].map((k) => frow(k ? "XYZ"[k]! : `${label} X`, make(k))));
   const euls = objs.map((o) => unityEuler(o.rotation));
   const local = objs.map((o) => view.localBox(o.prefab)?.getSize(new THREE.Vector3()));
   const sized = local.every((s) => s && s.x > 1e-6 && s.y > 1e-6 && s.z > 1e-6), sizeOf = new Map(objs.map((o, i) => [o.prefab, local[i]!] as const));
-  body.append(panel("transform", "Transform", true,
+  if (solid) {
+    const poses = units.map(poseOfUnit), turn = poses.map((p) => unityEuler(fromThreeQuat(p.q))), mid = poses.map((p) => fromThreePos(p.center));
+    const field = (kind: UnitEdit, vals: number[], k: number, o: Partial<NumOpts>) => numField({ value: same(vals), key: `${kind}-${k}`, ...o, set: (f) => editUnits(kind, k, f, false), scrub: (f) => editUnits(kind, k, f, true), scrubEnd: endUnits, left: scheduleProps });
+    body.append(panel("transform", "Transform", true,
+      xyz("Position", (k) => field("Move", mid.map((m) => m[k]!), k, { unit: "m", drag: 0.05 })),
+      xyz("Rotation", (k) => field("Rotate", turn.map((t) => t[k]!), k, { unit: "°", drag: 0.5 })),
+      xyz("Size", (k) => field("Size", poses.map((p) => Math.abs(p.size.getComponent(k))), k, { unit: "m", drag: 0.05, min: 0.01 })),
+    ));
+  } else body.append(panel("transform", "Transform", true,
     xyz("Position", (k) => numInput(same(objs.map((o) => o.position[k]!)), { key: `pos-${k}`, unit: "m", drag: 0.05, edit: "Move", fn: (x, f) => { x.position[k] = f(x.position[k]!); } })),
     xyz("Rotation", (k) => numInput(same(euls.map((e) => e[k]!)), { key: `rot-${k}`, unit: "°", drag: 0.5, edit: "Rotate", fn: (x, f) => { const e = unityEuler(x.rotation); e[k] = f(e[k]!); x.rotation = unityQuatFromEuler(e); } })),
     xyz("Scale", (k) => numInput(same(objs.map((o) => o.scale[k]!)), { key: `scale-${k}`, step: 0.1, drag: 0.005, edit: "Scale", fn: (x, f) => { x.scale[k] = f(x.scale[k]!); } })),
@@ -1710,10 +1912,10 @@ function renderObjectProps(body: HTMLElement): void {
   if (objs.every((o) => isConcrete(o.prefab))) mat.append(frow("Type", selectField(TYPES, String(first.concreteType || 1), (v) => editSelected("Type", (x) => { x.concreteType = Number(v); }), "type")));
   body.append(panel("material", "Material", true, mat, sw));
 
-  if (idx.length >= 2) body.append(panel("align", "Align", false, ...[0, 1, 2].map((a) => {
+  if (units.length >= 2) body.append(panel("align", "Align", false, ...[0, 1, 2].map((a) => {
     const r = document.createElement("div"); r.className = "alignrow";
     r.append(Object.assign(document.createElement("span"), { textContent: "XYZ"[a]! }), btn("Min", () => align(a, "min")), btn("Center", () => align(a, "center")), btn("Max", () => align(a, "max")));
-    if (idx.length >= 3) r.append(btn("Spread", () => distribute(a), "Space evenly"));
+    if (units.length >= 3) r.append(btn("Spread", () => distribute(a), "Space evenly"));
     return r;
   })));
 }
@@ -1771,7 +1973,7 @@ function renderLevelPanel(body: HTMLElement): void {
   body.append(panelName("mountain", title(), "Level"));
   const kv = document.createElement("div"); kv.className = "kv";
   const add = (k: string, v: string, cls = "") => kv.append(Object.assign(document.createElement("span"), { textContent: k }), Object.assign(document.createElement("span"), { textContent: v, className: cls }));
-  add("Objects", level.objects.length.toLocaleString()); add("File size", `${(bytes / 1048576).toFixed(2)} MB`);
+  add("Objects", level.objects.length.toLocaleString()); if (trees.count) add("Trees", trees.count.toLocaleString()); add("File size", `${(bytes / 1048576).toFixed(2)} MB`);
   if (groups.shown().length) add("Groups", String(groups.shown().length));
   if (view.hidden.size) add("Hidden", String(view.hidden.size));
   if (view.locked.size) add("Locked", String(view.locked.size));
@@ -1782,7 +1984,7 @@ function renderLevelPanel(body: HTMLElement): void {
 
 function refreshTop(): void {
   $("fileName").textContent = level ? `${title()}${dirty ? " •" : ""}` : "";
-  const n = level?.objects.length ?? 0, sel = edit ? edit.selectionCount : selected.size;
+  const n = level?.objects.length ?? 0, sel = edit ? edit.selectionCount : unitCount();
   const what = edit ? (edit.selMode === "face" ? "face" : "edge") : "";
   $("stats").textContent = !level ? "No level open" : edit ? (sel ? `${sel} ${what}${sel === 1 ? "" : "s"} selected` : "Nothing selected") : rtab === "terrain" ? "Terrain" : `${sel ? `${sel.toLocaleString()} selected | ` : ""}${n.toLocaleString()} object${n === 1 ? "" : "s"}`;
   for (const id of ["btnTest", "btnTestMenu"]) ($(id) as HTMLButtonElement).disabled = !level;
@@ -1871,7 +2073,7 @@ function renderHeader(): void {
       headSync.push(() => f.sync(tset[k]));
       el.append(Object.assign(document.createElement("span"), { className: "lab", textContent: label }), f);
     };
-    bar("Size", 2, 200, 1, "size"); bar("Amount", 0.02, 1, 0.02, "amount");
+    bar("Size", 2, 200, 1, "size"); if (tset.tool !== "trees") bar("Amount", 0.02, 1, 0.02, "amount");
     if (tset.tool === "raise") el.append(seg(...([["plus", "Raise", false], ["minus", "Lower", true]] as const).map(([ic, n, low]) => wbtn(icon(ic, 14), n, () => { tset.lower = low; saveT(); syncToolbar(); }, tset.lower === low))));
     el.append(selectField(BRUSHES, tset.shape, (v) => { tset.shape = v as BrushShape; saveT(); drawBrush(); syncToolbar(); renderProps(); }));
   } else if (edit) {
@@ -1896,18 +2098,29 @@ function renderHeader(): void {
   el.append(wbtn(`${icon("layers", 14)}${icon("down", 13)}`, "Show", (b) => togglePopover(b, (pop) => {
     pop.append(Object.assign(document.createElement("div"), { className: "mtitle", textContent: "Show" }));
     const flag = (label: string, k: "shadows" | "edgeLines" | "hoverOutline" | "showActionBar" | "showMouseHint" | "showShelf") => pop.append(checkField(label, settings[k], (v) => { settings[k] = v; saveSettings(); applyInterfaceSettings(); syncToolbar(); }));
-    flag("Shadows", "shadows"); flag("Block Edges", "edgeLines"); flag("Highlight Under Mouse", "hoverOutline"); flag("Button Row", "showActionBar"); flag("Object Shelf", "showShelf"); flag("Mouse Hints", "showMouseHint");
+    flag("Shadows", "shadows"); flag("Block Edges", "edgeLines"); pop.append(checkField("Shapes as One Piece", settings.solidShapes, (v) => setSolidShapes(v)));
+    flag("Highlight Under Mouse", "hoverOutline"); flag("Button Row", "showActionBar"); flag("Object Shelf", "showShelf"); flag("Mouse Hints", "showMouseHint");
   })), seg(...VIEW_MODES.map(([v, n, ic]) => { const b = wbtn(icon(ic, 14), n, () => setViewMode(v), settings.viewMode === v); b.dataset.view = v; if (v === "wire") tip(b, n, "Shift+Z"); return b; })));
 }
 const VIEW_MODES: [typeof settings.viewMode, string, IconName][] = [["wire", "Wireframe", "world"], ["gray", "Gray", "solid"], ["color", "Game Colors", "colors"]];
 function setViewMode(v: typeof settings.viewMode): void {
   settings.viewMode = v; settings.wireframe = v === "wire"; saveSettings();
+  const was = view.solids.on;
   view.setMode(v);
   paintTerrain();
   syncToolbar();
+  if (was !== view.solids.on && !edit) setSelection([...selected]);
+}
+/** Only the level: no list, properties or shelf. */
+function toggleFull(): void { document.body.classList.toggle("full"); resize(); }
+function setSolidShapes(on: boolean): void {
+  settings.solidShapes = on; saveSettings();
+  view.setSolid(on);
+  setSelection([...selected]);
 }
 /** Give the ground the look of the view mode. */
 function paintTerrain(): void {
+  trees.look(settings.viewMode);
   if (!terrain) return;
   const m = terrain.material as THREE.MeshStandardMaterial, gray = settings.viewMode === "gray";
   m.wireframe = settings.viewMode === "wire";
@@ -1930,7 +2143,8 @@ function editItems(): Items {
     need({ icon: "shape", label: "Reshape", keys: "Tab", run: enterEdit, words: "shape edit faces edges vertices" }), need({ icon: "reset", label: "Reset Rotation", run: resetRotation }),
     { icon: "repeat", label: "Repeat Last Move", keys: "Shift+R", disabled: !lastXform || !selected.size, sub: [1, 5, 10, 20].map((n) => ({ label: `×${n}`, run: () => repeatLast(n), words: "repeat copy" })) },
     { icon: "mirror", label: "Mirror", disabled: !selected.size, sub: mirrorItems() }, need({ icon: "drop", label: "Drop to Ground", keys: "End", run: dropToGround }), need({ icon: "point", label: "Turn Around a Point…", run: startPivotPick, words: "pivot" }), "-",
-    { icon: "group", label: "Group", keys: shownKey("group"), disabled: selected.size < 2, run: () => void groupSelection() }, { icon: "ungroup", label: "Ungroup", keys: shownKey("ungroup"), disabled: !selectedGroups().length, run: () => ungroupSelection() },
+    { icon: "group", label: "Group", keys: shownKey("group"), disabled: unitCount() < 2, run: () => void groupSelection() }, { icon: "ungroup", label: "Ungroup", keys: shownKey("ungroup"), disabled: !selectedGroups().length, run: () => ungroupSelection() },
+    { icon: "join", label: "Join into One Shape", disabled: unitCount() < 2 || ![...selected].some((i) => isBox(level!.objects[i]!.prefab)), run: joinShape, words: "merge combine blocks" }, { icon: "cut", label: "Split into Blocks", disabled: ![...selected].some((i) => view.solidAt(level!, i)), run: splitShape, words: "separate boxes shape" },
     need({ icon: "part", label: "Save to My Parts…", run: () => void saveAsPart() }), "-",
     need({ icon: "hide", label: "Hide", keys: "H", run: hideSelected }), need({ icon: "hide", label: "Hide Others", keys: "Shift+H", run: isolate }), need({ icon: "lock", label: "Lock", run: lockSelected }),
     { icon: "show", label: "Show All", keys: "Alt+H", disabled: !view.hidden.size, run: unhideAll },
@@ -1940,6 +2154,8 @@ const viewItems = (): Items => [
   { icon: "focus", label: "Focus", keys: "F", run: edit ? frameEdit : frameSelection, words: "frame zoom find" }, ...(edit ? [] : some({ icon: "category", label: "Show in List", run: () => outliner.reveal() })), "-",
   ...([["Front", "front", "Num 1"], ["Back", "back", "Ctrl+Num 1"], ["Right", "right", "Num 3"], ["Left", "left", "Ctrl+Num 3"], ["Top", "top", "Num 7"], ["Bottom", "bottom", "Ctrl+Num 7"]] as const).map(([label, v, keys]) => ({ label, keys, run: () => rig.view(v), words: "view look" })), "-",
   ...VIEW_MODES.map(([v, label]) => ({ label, on: settings.viewMode === v, keys: v === "wire" ? "Shift+Z" : "", run: () => setViewMode(v), words: "view mode shading" })), "-",
+  { label: "Shapes as One Piece", on: settings.solidShapes, run: () => setSolidShapes(!settings.solidShapes), words: "blocks reshaped" },
+  { label: "Hide Panels", on: document.body.classList.contains("full"), keys: shownKey("full"), run: toggleFull, words: "full screen maximize" },
   { label: "Object Shelf", on: settings.showShelf, run: () => { settings.showShelf = !settings.showShelf; saveSettings(); syncToolbar(); } },
 ];
 const fileItems = (): Items => [
@@ -1948,7 +2164,8 @@ const fileItems = (): Items => [
   { icon: "play", label: "Test in Game", disabled: !level, sub: testItems() },
 ];
 const appItems = (): Items => [
-  { icon: "undo", label: "Undo", keys: "Ctrl+Z", disabled: edit ? !edit.canUndo : !history.canUndo, run: () => undo(false) }, { icon: "redo", label: "Redo", keys: "Ctrl+Shift+Z", disabled: edit ? !edit.canRedo : !history.canRedo, run: () => undo(true) }, "-",
+  { icon: "undo", label: "Undo", keys: "Ctrl+Z", disabled: edit ? !edit.canUndo : !history.canUndo, run: () => undo(false) }, { icon: "redo", label: "Redo", keys: "Ctrl+Shift+Z", disabled: edit ? !edit.canRedo : !history.canRedo, run: () => undo(true) },
+  { icon: "history", label: "Undo History", disabled: !!edit || !history.canUndo, sub: edit ? [] : history.labels.slice(0, 20).map((label, i) => ({ label, run: () => { for (let k = 0; k <= i; k++) undo(false); } })) }, "-",
   { icon: "search", label: "Search…", keys: shownKey("search"), run: () => setTimeout(findCommand) }, "-",
   { icon: "settings", label: "Settings…", run: () => openSettings(), words: "preferences options keys camera speed" },
 ];
@@ -1969,7 +2186,7 @@ function findCommand(): void {
     ? [{ label: "Shape", sub: shapeItems() }, { label: "Select", sub: shapeSelectItems() }]
     : [...(level ? [{ label: "Tools", sub: buildItems() }, { label: "Edit", sub: editItems() }, { label: "Select", sub: selectItems() }, { label: "Add", sub: addItems() }] : [])];
   const w = 340, r = viewportEl.getBoundingClientRect(), inside = lastMouse.x > r.left && lastMouse.x < r.right && lastMouse.y > r.top && lastMouse.y < r.bottom;
-  openSearch(flatten([...groups, ...(level ? [{ label: "View", sub: viewItems() }] : []), { label: "File", sub: fileItems() }, { label: "Edit", sub: appItems().filter((x) => x === "-" || x.label !== "Search…") }, { label: "Help", sub: helpItems() },
+  openSearch(flatten([...groups, ...(level ? [{ label: "View", sub: viewItems() }] : []), { label: "File", sub: fileItems() }, { label: "Edit", sub: appItems().filter((x) => x === "-" || (x.label !== "Search…" && x.label !== "Undo History")) }, { label: "Help", sub: helpItems() },
     { label: "Tab", sub: (["terrain", "features", "level"] as const).map((t) => ({ label: t[0]!.toUpperCase() + t.slice(1), run: () => setRightTab(t) })) }]), inside ? { x: lastMouse.x - w / 2, y: lastMouse.y - 20 } : { x: r.left + r.width / 2 - w / 2, y: r.top + 60 });
 }
 
@@ -1981,6 +2198,7 @@ const outliner = new Outliner($("outlinerList"), $<HTMLInputElement>("outlinerFi
   frame: (idx) => frameIndices(idx),
   groups: () => groups.shown(), groupMenu, renameGroup: (g) => void renameGroup(g),
   title: () => title(), menu: (x, y) => openMenu(x, y, contextActions()),
+  shape: (i) => { const s = level && view.solidAt(level, i); return s ? view.solids.members(s) : null; },
 });
 
 // ---------- object shelf ----------
@@ -2118,7 +2336,7 @@ void dbGet("groups", "shapes").then((l) => { shapeMemory.load(l); shapeMemory.on
 function commitCtx(): CommitCtx {
   return {
     eps: settings.precision, groundAt: terrainHeight, statics: editStatics, localBox: (p) => view.localBox(p),
-    refRotation: (i) => (level?.objects[i] ? toThreeQuat(level.objects[i]!.rotation).normalize() : null),
+    refRotation: (i) => (level?.objects[i] ? view.solidAt(level, i)?.pose().q ?? toThreeQuat(level.objects[i]!.rotation).normalize() : null),
     srcBox: (i) => { const o = level?.objects[i], lb = o && view.localBox(o.prefab); return o && lb ? objectBox(o, lb) : null; },
   };
 }
@@ -2148,7 +2366,7 @@ function enterEdit(): void {
     return;
   }
   armPrefab(null);
-  const srcs = idx.map((i) => ({ index: i, obj: level!.objects[i]!, box: objectBox(level!.objects[i]!, view.localBox(level!.objects[i]!.prefab)!) }));
+  const srcs = idx.map((i) => ({ loose: view.solids.loose.has(Solids.looseKey(level!.objects[i]!)), index: i, obj: level!.objects[i]!, box: objectBox(level!.objects[i]!, view.localBox(level!.objects[i]!.prefab)!) }));
   const mesh = buildEditMesh(srcs, (o) => ({ prefab: o.prefab, color: o.color ? [...o.color] as [number, number, number] : null, concreteType: o.concreteType }));
   editStatics = staticsNear(mesh.verts, new Set(idx));
   for (const i of idx) view.suppressed.add(level.objects[i]!.id);
@@ -2251,43 +2469,63 @@ function mirrorSelection(axis: number, copy: boolean): void {
     ids.add(m.id);
     return { ...o, position: m.position, rotation: m.rotation, scale: [Math.sign(o.scale[0]) * Math.abs(m.scale[0]), Math.sign(o.scale[1]) * Math.abs(m.scale[1]), Math.sign(o.scale[2]) * Math.abs(m.scale[2])] as LevelObject["scale"], id: m.id, color: o.color ? [...o.color] as [number, number, number] : null };
   });
+  // the mirror image of a shape is a new shape
+  for (const u of unitsOf(idx)) {
+    if (!u.solid) continue;
+    const so = u.solid, now = so.ids.map((id) => out[idx.findIndex((i) => level!.objects[i]!.id === id)]!), f = so.pose().q, ax = (k: number) => refl(new THREE.Vector3().setComponent(k, 1).applyQuaternion(f), false);
+    const boxes = now.map((o) => objectBox(o, view.localBox(o.prefab) ?? unitBox)), order = boxes.map((_, i) => i).sort((a, b) => boxes[b]!.size.x * boxes[b]!.size.y * boxes[b]!.size.z - boxes[a]!.size.x * boxes[a]!.size.y * boxes[a]!.size.z);
+    shapeMemory.add({
+      boxes: order.map((i) => packBox(boxes[i]!)), styles: order.map((i) => so.mem.styles[i]!),
+      cells: so.cells().map((c) => ({ v: c.pts.flatMap((p) => refl(p, true).toArray()), loops: c.loops.map((l) => [...l].reverse()), style: c.style })),
+      frame: new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(ax(0).negate(), ax(1), ax(2))).toArray(),
+    });
+  }
   const odd = idx.some((i) => !isBox(level!.objects[i]!.prefab));
   if (copy) groups.copied(out.map((o, k) => [level!.objects[idx[k]!]!.id, o.id]));
   if (copy) insertObjects(out);
-  else { idx.forEach((i, k) => { level!.objects[i] = out[k]!; }); view.update(level, idx); afterSelection(); }
+  else { idx.forEach((i, k) => { level!.objects[i] = out[k]!; }); view.rebuild(level).then(afterSelection); }
   markDirty();
   status(`${copy ? "Mirrored copies" : "Flipped"} across ${"XYZ"[axis]}${odd ? " (uneven models are turned, not mirrored)" : ""}`);
 }
 
 /** What the blocks `ids` become when the cutter is cut out of them (or why it can't be). New blocks have id 0. */
-function cutOut(cutterId: number, ids: number[]): { added: LevelObject[]; targets: number[] } | string {
+function cutOut(cutterId: number, ids: number[]): CutResult | string {
   if (!level) return "No level open";
   const want = new Set(ids);
   const cutterI = level.objects.findIndex((o) => o.id === cutterId);
-  const cutter = level.objects[cutterI]!;
-  const cb = objectBox(cutter, view.localBox(cutter.prefab) ?? unitBox);
-  const targets = level.objects.map((_, i) => i).filter((i) => want.has(level!.objects[i]!.id) && isBox(level!.objects[i]!.prefab) && boxesTouch(objectBox(level!.objects[i]!, view.localBox(level!.objects[i]!.prefab)!), cb, -1e-4));
+  const hulls = (i: number): { pts: THREE.Vector3[]; style: number }[] => {
+    const so = view.solidAt(level!, i), o = level!.objects[i]!;
+    return so ? so.cells() : [{ pts: boxCorners8(objectBox(o, view.localBox(o.prefab) ?? unitBox)), style: 0 }];
+  };
+  const cutters = hulls(cutterI).map((c) => ({ pts: c.pts, faces: convexHull(c.pts) })), cutIds = new Set(view.solidAt(level, cutterI)?.ids ?? [cutterId]);
+  const meets = (pts: THREE.Vector3[], c: { faces: { n: THREE.Vector3; d: number }[] }): boolean => { let rest: THREE.Vector3[] | null = pts; for (const f of c.faces) { rest = rest && clipPoints(rest, convexHull(rest), f.n, f.d - 1e-4); if (!rest) return false; } return true; };
+  const cand = unitsOf(level.objects.map((_, i) => i).filter((i) => want.has(level!.objects[i]!.id) && !cutIds.has(level!.objects[i]!.id) && isBox(level!.objects[i]!.prefab)));
+  const units = cand.filter((u) => hulls(u.idx[0]!).some((h) => cutters.some((c) => meets(h.pts, c)))), targets = units.flatMap((u) => u.idx);
   if (!targets.length) return "The red block doesn't touch any of the others";
-  const planes = [0, 1, 2].flatMap((k) => [1, -1].map((sgn) => {
-    const n = new THREE.Vector3().setComponent(k, sgn).applyQuaternion(cb.q);
-    return { n, d: n.dot(cb.center) + cb.size.getComponent(k) / 2 };
-  }));
   const mesh = new EditMesh();
-  for (const t of targets) {
-    const o = level.objects[t]!;
-    let rest: THREE.Vector3[] | null = boxCorners8(objectBox(o, view.localBox(o.prefab)!));
-    for (const pl of planes) {
-      if (!rest) break;
-      const out = clipPoints(rest, convexHull(rest), pl.n.clone().negate(), -pl.d);
-      if (out) mesh.addCell(out, [t], { prefab: o.prefab, color: o.color, concreteType: o.concreteType });
-      rest = clipPoints(rest, convexHull(rest), pl.n, pl.d);
-    }
+  for (const u of units) {
+    const styleOf = (st: number) => { const o = u.solid ? level!.objects.find((x) => x.id === u.solid!.ids[Math.max(0, u.solid!.mem.styles.indexOf(st))])! : level!.objects[u.idx[0]!]!; return { prefab: o.prefab, color: o.color, concreteType: o.concreteType }; };
+    let parts = hulls(u.idx[0]!);
+    for (const c of cutters) parts = parts.flatMap((part) => {
+      if (!meets(part.pts, c)) return [part];
+      const out: typeof parts = [];
+      let rest: THREE.Vector3[] | null = part.pts;
+      for (const pl of c.faces) {
+        if (!rest) break;
+        const off = clipPoints(rest, convexHull(rest), pl.n.clone().negate(), -pl.d);
+        if (off) out.push({ pts: off, style: part.style });
+        rest = clipPoints(rest, convexHull(rest), pl.n, pl.d);
+      }
+      return out;
+    });
+    for (const q of parts) mesh.addCell(q.pts, u.idx, styleOf(q.style));
   }
   mesh.rebuild();
-  editStatics = staticsNear(mesh.verts, new Set([...targets, cutterI]));
+  editStatics = staticsNear(mesh.verts, new Set([...targets, ...level.objects.map((_, i) => i).filter((i) => cutIds.has(level!.objects[i]!.id))]));
   const r = commitMesh(mesh, targets, { ...commitCtx(), limit: 300 });
   editStatics = [];
-  return { added: r.add.map((a) => boxToObject(a.box, a.style, view.localBox(a.style.prefab) ?? unitBox, 0)), targets: targets.map((i) => level!.objects[i]!.id) };
+  const added = r.add.map((a) => boxToObject(a.box, a.style, view.localBox(a.style.prefab) ?? unitBox, 0));
+  return { added, targets: targets.map((i) => level!.objects[i]!.id), cutter: [...cutIds], keep: () => r.remember(added.map((o) => objectBox(o, view.localBox(o.prefab) ?? unitBox))) };
 }
 
 // ---------- building tools with a live preview ----------
@@ -2327,6 +2565,7 @@ function commitTool(spec: ToolSpec, r: Result, values: Vals): void {
 function placeResult(spec: ToolSpec, r: Result): void {
   if (!level) return;
   history.push(spec.label, level.objects);
+  r.keep?.();
   const gone = new Set(r.replace ?? []);
   const fresh = r.objects.map((o) => ({ ...o, id: o.id && gone.has(o.id) ? o.id : newId() }));
   if (gone.size) groups.replaced(gone, fresh.map((o) => o.id));
@@ -2342,14 +2581,21 @@ function undoQuietly(): void {
   if (!s || !level) return;
   const keep = new Set(s.extra?.selection ?? []);
   level.objects = s.objects;
-  if (s.extra) groups.restore(s.extra.groups);
+  if (s.extra) { groups.restore(s.extra.groups); view.solids.setLoose(s.extra.loose); }
   selected.clear();
-  level.objects.forEach((o, i) => { if (keep.has(o.id)) selected.add(i); });
+  view.solids.sync(level);
+  selectIds(keep);
+}
+/** Select these ids, keeping the order they were picked in. */
+function selectIds(ids: Iterable<number>): void {
+  const at = new Map(level!.objects.map((o, i) => [o.id, i]));
+  selected.clear();
+  for (const id of ids) { const i = at.get(id); if (i !== undefined) selected.add(i); }
 }
 const build = makeBuildTools({
   objects: () => level?.objects ?? [], selection: () => [...selected],
   box: (o) => { const lb = view.localBox(o.prefab); return lb && objectBox(o, lb); },
-  localBox: (p) => view.localBox(p), isBlock: (p) => isBox(p), camera, toScreen, groundAt: (x, z) => terrainHeight(x, z), toast,
+  localBox: (p) => view.localBox(p), isBlock: (p) => isBox(p), unit: (o) => view.solids.of(o.id)?.ids ?? [o.id], segments: (o) => view.solids.of(o.id)?.segments() ?? null, camera, toScreen, groundAt: (x, z) => terrainHeight(x, z), toast,
   surface: (e, ids) => surfaceAt(e, ids && level ? new Set(level.objects.map((_, i) => i).filter((i) => ids.has(level!.objects[i]!.id))) : undefined),
 });
 type BuildName = keyof typeof build;
@@ -2477,6 +2723,11 @@ function setHover(i: number | null): void {
   hoverIndex = idx;
   const g = hoverLines.geometry;
   if (idx < 0 || !level || selected.has(idx)) { hoverLines.visible = false; return; }
+  const so = view.solidAt(level, idx);
+  if (so) {
+    g.setAttribute("position", new THREE.Float32BufferAttribute(so.segments().flatMap(([a, b]) => [...a.toArray(), ...b.toArray()]), 3));
+    g.computeBoundingSphere(); hoverLines.visible = true; return;
+  }
   const c = view.corners(level, idx);
   if (c.length !== 8) { hoverLines.visible = false; return; }
   const E = [[0, 1], [0, 2], [0, 4], [1, 3], [1, 5], [2, 3], [2, 6], [3, 7], [4, 5], [4, 6], [5, 7], [6, 7]];
@@ -2590,7 +2841,7 @@ function refreshActions(): void {
   const mh = $("mouseHint"), fly = settings.keymap === "shredsauce" ? ["WASD: Move", "Right-Drag: Look"] : settings.keymap === "unity" ? ["Alt+Drag: Orbit", "Right-Drag+WASD: Fly"] : ["Middle-Drag: Orbit", "Right-Drag+WASD: Fly"];
   const list = !level ? [] : modal || edit?.modal ? ["Click: Confirm", "X / Y / Z: Axis", "0-9: Type a Value", "Right-Click: Cancel"]
     : edit ? [...fly, edit.tool === "cut" ? "Hover an Edge, Click: Cut" : edit.selMode === "face" ? "Drag: Push or Pull" : "Drag: Move Edge", "Tab: Done"]
-    : rtab === "terrain" ? [...fly, tset.tool === "raise" ? `Drag: ${tset.lower ? "Lower" : "Raise"}` : tset.tool === "paint" ? "Drag: Paint" : tset.tool === "flatten" ? "Drag: Flatten" : "Drag: Smooth", ...(tset.tool === "raise" ? [`Shift+Drag: ${tset.lower ? "Raise" : "Lower"}`] : []), "[ ]: Size"]
+    : rtab === "terrain" ? [...fly, tset.tool === "raise" ? `Drag: ${tset.lower ? "Lower" : "Raise"}` : tset.tool === "trees" ? "Drag: Plant" : tset.tool === "paint" ? "Drag: Paint" : tset.tool === "flatten" ? "Drag: Flatten" : "Drag: Smooth", ...(tset.tool === "raise" ? [`Shift+Drag: ${tset.lower ? "Raise" : "Lower"}`] : tset.tool === "trees" ? ["Shift+Drag: Remove"] : []), "[ ]: Size"]
     : toolPanel.active ? [...fly, "Enter: Finish", "Esc: Cancel"]
     : armedPrefab ? [...fly, "Click: Place", "Esc: Stop"]
     : [fly[0]!, ...(settings.keymap === "shredsauce" ? ["Q / E: Down / Up"] : []), fly[1]!, "Click: Select", "Right-Click: Menu", ...(shownKey("add") ? [`${shownKey("add")}: Add`] : [])];
@@ -2903,9 +3154,9 @@ $("paletteList").addEventListener("dblclick", (e) => {
 void loadParts();
 
 // ---------- Terrain tab: brushes like the game's editor ----------
-type TTool = "raise" | "flatten" | "smooth" | "paint";
+type TTool = "raise" | "flatten" | "smooth" | "paint" | "trees";
 const tset = (() => {
-  const d = { tool: "raise" as TTool, size: 24, amount: 0.35, lower: false, shape: "soft" as BrushShape, layer: 0, slopeStep: 10, moveObjects: true };
+  const d = { tool: "raise" as TTool, size: 24, amount: 0.35, lower: false, shape: "soft" as BrushShape, layer: 0, slopeStep: 10, moveObjects: true, treeGap: 8, treeSize: 1, treeVary: 0.25 };
   try { return { ...d, ...(JSON.parse(localStorage.getItem("sauce-terrain-v1") ?? "{}") as Partial<typeof d>) }; } catch { return d; }
 })();
 const saveT = () => { try { localStorage.setItem("sauce-terrain-v1", JSON.stringify(tset)); } catch {} };
@@ -2914,7 +3165,7 @@ const brushInner = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.Line
 brushRing.renderOrder = brushInner.renderOrder = 1005; brushRing.visible = brushInner.visible = false;
 scene.add(brushRing, brushInner);
 let brushAt: THREE.Vector3 | null = null;
-let stroke: { mode: HeightMode | "paint"; flatTo: number } | null = null;
+let stroke: { mode: HeightMode | "paint" | "plant" | "cutdown"; flatTo: number; n: number; trees: Uint8Array[]; before: Float32Array | null } | null = null;
 const terrainActive = () => rtab === "terrain" && !edit && !!level && !!terrain;
 
 /** Where a ray meets the ground (marching the heightmap; cheaper than testing every triangle). */
@@ -2950,6 +3201,14 @@ function drawBrush(): void {
 function terrainTick(dt: number): void {
   if (!stroke || !brushAt || !level || !terrain) return;
   const b = { radius: tset.size, amount: tset.amount, shape: tset.shape };
+  if (stroke.mode === "plant" || stroke.mode === "cutdown") {
+    const first = !stroke.n && stroke.flatTo === 0;
+    stroke.flatTo = 1;
+    const n = stroke.mode === "plant" ? trees.plant(level, brushAt, { ...b, gap: tset.treeGap, size: tset.treeSize, vary: tset.treeVary, tries: Math.max(1, Math.ceil(dt * 300)), first }, terrainHeight) : trees.remove(level, brushAt, tset.size, tset.shape);
+    stroke.n += n;
+    if (n) { groundVersion++; if (trees.count >= MAX_TREES) status(`${MAX_TREES.toLocaleString()} trees is the most`); }
+    return;
+  }
   const reg = stroke.mode === "paint" ? paintBrush(level, brushAt.x, brushAt.z, b, tset.layer, dt) : heightBrush(level, brushAt.x, brushAt.z, b, stroke.mode, dt, stroke.flatTo);
   if (reg) { groundVersion++, refreshTerrainMesh(terrain, level, reg, stroke.mode === "paint"); drawBrush(); }
 }
@@ -2959,10 +3218,12 @@ canvas.addEventListener("pointerdown", (e) => {
   const hit = groundHit(rayFrom(e));
   if (!hit || !level) return;
   brushAt = hit;
-  const mode: HeightMode | "paint" = tset.tool === "paint" ? "paint" : tset.tool === "raise" ? ((tset.lower !== e.shiftKey) ? "lower" : "raise") : tset.tool;
+  const mode: NonNullable<typeof stroke>["mode"] = tset.tool === "trees" ? (e.shiftKey ? "cutdown" : "plant") : tset.tool === "paint" ? "paint" : tset.tool === "raise" ? ((tset.lower !== e.shiftKey) ? "lower" : "raise") : tset.tool;
   if (mode === "paint" && !level.paint.layerIds.length) { toast("No paint layers in this level."); return; }
-  history.push(`Terrain: ${mode}`, level.objects, mode === "paint" ? { weights: level.paint.weights } : { heights: level.heightmap.heights });
-  stroke = { mode, flatTo: hit.y };
+  const tree = mode === "plant" || mode === "cutdown";
+  if (!tree) history.push(`Terrain: ${mode}`, level.objects, mode === "paint" ? { weights: level.paint.weights } : { heights: level.heightmap.heights, trees: level.trees });
+  stroke = { mode, flatTo: tree ? 0 : hit.y, n: 0, trees: level.trees, before: tree || mode === "paint" ? null : new Float32Array(level.heightmap.heights) };
+  if (tree) terrainTick(1 / 60);
   canvas.setPointerCapture(e.pointerId);
 }, true);
 canvas.addEventListener("pointermove", (e) => {
@@ -2971,8 +3232,15 @@ canvas.addEventListener("pointermove", (e) => {
   drawBrush();
 });
 window.addEventListener("pointerup", () => {
-  if (!stroke) return;
-  stroke = null;
+  if (!stroke || !level) return;
+  const st = stroke; stroke = null;
+  if (st.before) treesFollow(st.before);
+  if (st.mode === "plant" || st.mode === "cutdown") {
+    renderProps();
+    if (!st.n) { status(st.mode === "plant" ? "No room for more trees here" : "No trees here"); return; }
+    history.push(st.mode === "plant" ? "Plant trees" : "Remove trees", level.objects, { trees: st.trees });
+    markDirty(); status(`${st.mode === "plant" ? "Planted" : "Removed"} ${st.n}`); return;
+  }
   markDirty();
   status("Terrain changed");
 });
@@ -2981,12 +3249,20 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "[" || e.key === "]") { tset.size = Math.max(2, Math.min(200, Math.round(tset.size * (e.key === "]" ? 1.2 : 1 / 1.2)))); saveT(); syncBrush(); drawBrush(); }
 });
 
+/** Trees stay on the ground when it changes. */
+function treesFollow(before: Float32Array): void {
+  if (!level || !trees.count) return;
+  const now = level.heightmap.heights, was = (x: number, z: number) => { level!.heightmap.heights = before; const h = terrainHeight(x, z); level!.heightmap.heights = now; return h; };
+  trees.follow(level, was, terrainHeight);
+}
 function slopeBy(dir: 1 | -1): void {
   if (!level || !terrain) return;
-  history.push(dir > 0 ? "Slope up" : "Slope down", level.objects, { heights: level.heightmap.heights });
+  const before = new Float32Array(level.heightmap.heights);
+  history.push(dir > 0 ? "Slope up" : "Slope down", level.objects, { heights: level.heightmap.heights, trees: level.trees });
   const start = level.objects.find((o) => o.prefab === "Objects/PlayerStartPosition");
   const startLow = start ? toThreePos(start.position).z < 0 : true;
   const r = slopeTerrain(level, dir * tset.slopeStep, startLow);
+  treesFollow(before);
   if (tset.moveObjects) {
     for (const o of level.objects) { const p = toThreePos(o.position); p.y += r.rowShift(p.z); o.position = fromThreePos(p); }
     view.update(level, level.objects.map((_, i) => i));
@@ -2997,7 +3273,7 @@ function slopeBy(dir: 1 | -1): void {
   status(`${dir > 0 ? "Steeper" : "Flatter"}${r.clipped ? ". Some ground hit the height limit." : ""}`);
 }
 
-const TTOOLS: [TTool, string, IconName][] = [["raise", "Raise or Lower", "raise"], ["flatten", "Flatten", "flatten"], ["smooth", "Smooth", "wave"], ["paint", "Paint", "brush"]];
+const TTOOLS: [TTool, string, IconName][] = [["raise", "Raise or Lower", "raise"], ["flatten", "Flatten", "flatten"], ["smooth", "Smooth", "wave"], ["paint", "Paint", "brush"], ["trees", "Trees", "tree"]];
 const BRUSHES: [string, string][] = [["soft", "Soft"], ["hard", "Hard"], ["square", "Square"]];
 let brushFields: Partial<Record<"size" | "amount", NumField>> = {};
 /** Keep the brush numbers the same in the header and on the right. */
@@ -3008,9 +3284,15 @@ function renderTerrainPanel(body: HTMLElement): void {
   body.append(panelName(ic, name, "Brush"));
   const bar = (k: "size" | "amount", min: number, max: number, step: number) => (brushFields[k] = numField({ value: tset[k], min, max, step, bar: true, key: `brush-${k}`, set: (_f, v) => { if (v !== null) { tset[k] = v; saveT(); drawBrush(); syncBrush(); } } }));
   const col = (...k: HTMLElement[]) => { const d = document.createElement("div"); d.className = "fcol"; d.append(...k); return d; };
-  const rows = [frow("Size", bar("size", 2, 200, 1)), frow("Amount", bar("amount", 0.02, 1, 0.02)), frow("Shape", selectField(BRUSHES, tset.shape, (v) => { tset.shape = v as BrushShape; saveT(); syncToolbar(); drawBrush(); }, "brush-shape"))];
+  const tnum = (k: "treeGap" | "treeSize" | "treeVary", o: Partial<NumOpts>) => numField({ value: tset[k], key: k, ...o, set: (_f, v) => { if (v !== null) { tset[k] = v; saveT(); } } });
+  const rows = [frow("Size", bar("size", 2, 200, 1)), ...(tset.tool === "trees" ? [] : [frow("Amount", bar("amount", 0.02, 1, 0.02))]), frow("Shape", selectField(BRUSHES, tset.shape, (v) => { tset.shape = v as BrushShape; saveT(); syncToolbar(); drawBrush(); }, "brush-shape"))];
   if (tset.tool === "raise") rows.push(frow("Direction", selectField([["up", "Raise"], ["down", "Lower"]], tset.lower ? "down" : "up", (v) => { tset.lower = v === "down"; saveT(); syncToolbar(); refreshActions(); }, "brush-dir")));
   body.append(panel("brush", "Brush", true, col(...rows)));
+  if (tset.tool === "trees") {
+    const all = btn("Remove All", () => { if (!level || !trees.count) return; history.push("Remove trees", level.objects, { trees: level.trees }); trees.clear(level); groundVersion++; markDirty(); renderProps(); });
+    (all as HTMLButtonElement).disabled = !trees.count;
+    body.append(panel("trees", `Trees (${trees.count.toLocaleString()})`, true, col(frow("Spacing", tnum("treeGap", { unit: "m", min: 1, max: 100, step: 1 })), frow("Scale", tnum("treeSize", { min: 0.1, max: 5, step: 0.1 })), frow("Variation", tnum("treeVary", { min: 0, max: 0.9, step: 0.05, bar: true })), frow("", all))));
+  }
   const lay = document.createElement("div"); lay.className = "tlayers";
   level.paint.layerIds.forEach((id, k) => {
     const [r, g, b] = layerColor(id), x = btn("", () => { tset.layer = k; tset.tool = "paint"; saveT(); syncToolbar(); renderProps(); }, `Texture ${id}`);
@@ -3049,7 +3331,7 @@ function drawPivotMarker(): void {
 function startPivotPick(): void {
   if (!level || !selected.size) { toast("Select something first."); return; }
   const pts: THREE.Vector3[] = [];
-  for (const i of [...selected].slice(0, 60)) snapPointsOfBox(view.corners(level, i), pts);
+  for (const u of unitsOf(selected).slice(0, 60)) if (u.solid) pts.push(...u.solid.points(), ...u.solid.segments().map(([a, b]) => a.lerp(b, 0.5)), u.solid.pose().center); else snapPointsOfBox(pointsOf(u), pts);
   pivotPick = pts;
   pivotDots.geometry.setFromPoints(pts);
   pivotDots.visible = true;
@@ -3077,11 +3359,11 @@ const knobs = new THREE.Group(); scene.add(knobs);
 let knobInfo: { axis: number; sign: 1 | -1; pos: THREE.Vector3; n: THREE.Vector3 }[] = [];
 function drawKnobs(): void {
   knobs.clear(); knobInfo = [];
-  if (!level || edit || modal || toolPanel.active || activeTool() !== "scale" || selected.size !== 1) return;
-  const i = activeIndex(), o = level.objects[i]!;
+  if (!level || edit || modal || toolPanel.active || activeTool() !== "scale" || !selected.size || (selected.size > 1 && unitCount() !== 1)) return;
+  const i = activeIndex(), o = level.objects[i]!, so = view.solidAt(level, i);
   const lb = view.localBox(o.prefab);
   if (!lb || !isBox(o.prefab)) return;
-  const b = objectBox(o, lb);
+  const b = so ? so.pose() : objectBox(o, lb);
   for (let axis = 0; axis < 3; axis++) for (const sign of [1, -1] as const) {
     const n = new THREE.Vector3().setComponent(axis, sign).applyQuaternion(b.q);
     const pos = b.center.clone().addScaledVector(n, b.size.getComponent(axis) / 2);
@@ -3092,7 +3374,7 @@ function drawKnobs(): void {
     knobInfo.push({ axis, sign, pos, n });
   }
 }
-let stretch: { i: number; before: LevelObject[]; o0: LevelObject; axis: number; sign: 1 | -1; n: THREE.Vector3; start: THREE.Vector2; at: THREE.Vector3 } | null = null;
+let stretch: { x: Xform; i: number; before: LevelObject[]; o0: LevelObject; axis: number; sign: 1 | -1; n: THREE.Vector3; start: THREE.Vector2; at: THREE.Vector3 } | null = null;
 canvas.addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || !knobInfo.length || !level || pivotPick) return;
   const m = new THREE.Vector2(e.clientX, e.clientY);
@@ -3100,7 +3382,7 @@ canvas.addEventListener("pointerdown", (e) => {
   if (!hit) return;
   e.stopImmediatePropagation(); e.preventDefault();
   const i = activeIndex();
-  stretch = { i, before: clone(level.objects), o0: clone([level.objects[i]!])[0]!, axis: hit.axis, sign: hit.sign, n: hit.n, start: m, at: hit.pos.clone() };
+  stretch = { x: beginXform()!, i, before: clone(level.objects), o0: clone([level.objects[i]!])[0]!, axis: hit.axis, sign: hit.sign, n: hit.n, start: m, at: hit.pos.clone() };
 }, true);
 window.addEventListener("pointermove", (e) => {
   if (!stretch || !level) return;
@@ -3108,6 +3390,14 @@ window.addEventListener("pointermove", (e) => {
   const sdir = toScreen(st.at.clone().add(st.n)).sub(toScreen(st.at));
   let d = sdir.lengthSq() > 1e-6 ? new THREE.Vector2(e.clientX, e.clientY).sub(st.start).dot(sdir) / sdir.lengthSq() : 0;
   if (snapping()) d = stepSnap(d, settings.snap.move);
+  const u = st.x.units[0]!;
+  if (u.solid) {
+    const L = u.size.getComponent(st.axis), f = new THREE.Vector3(1, 1, 1).setComponent(st.axis, Math.max(0.01, L + d) / L);
+    stretchUnit(st.x, u, f, u.q, st.at.clone().addScaledVector(st.n, -L)); // the other side stays put
+    view.update(level, u.idx); view.showSelection(level, selected);
+    hint(`Stretch ${fmt(L * f.getComponent(st.axis) - L)} · length ${fmt(L * f.getComponent(st.axis))}`);
+    return;
+  }
   const lb = view.localBox(st.o0.prefab)!;
   const b = objectBox(st.o0, lb);
   const L0 = b.size.getComponent(st.axis);
@@ -3122,6 +3412,7 @@ window.addEventListener("pointermove", (e) => {
 window.addEventListener("pointerup", () => {
   if (!stretch || !level) return;
   const st = stretch; stretch = null; hint(null);
+  if (st.x.units[0]!.solid) { if (st.x.stretched) endXform(st.x, "Stretch"); else afterSelection(); return; }
   if (JSON.stringify(level.objects[st.i]) !== JSON.stringify(st.o0)) { history.push("Stretch", st.before); markDirty(); }
   afterSelection();
 });
@@ -3130,7 +3421,7 @@ window.addEventListener("pointerup", () => {
 function runAction(id: string): void {
   const ed = edit;
   const R: Record<string, () => unknown> = {
-    search: findCommand, add: addMenu, open: doOpen, save: () => doSave(false), saveAs: () => doSave(true), test: () => doTest("start"), testHere: () => doTest("here"),
+    search: findCommand, add: addMenu, full: toggleFull, open: doOpen, save: () => doSave(false), saveAs: () => doSave(true), test: () => doTest("start"), testHere: () => doTest("here"),
     undo: () => undo(false), redo: () => undo(true),
     grab: () => startModal("grab"), rotate: () => startModal("rotate"), scale: () => startModal("scale"),
     toolSelect: () => setTool("select"), toolMove: () => setTool("move"), toolRotate: () => setTool("rotate"), toolScale: () => setTool("scale"),
@@ -3393,8 +3684,7 @@ syncToolbar();
 refreshActions();
 buildPalette();
 buildStart();
-void showSlope();
-void offerRecovery();
+void reopenTab().then((back) => { if (back) return; void showSlope(); void offerRecovery(); });
 afterSelection();
 
 // Test hooks (used by automated checks; harmless in normal use).
@@ -3420,6 +3710,7 @@ const hooks = {
   insert: (objs: LevelObject[]) => { if (level) { history.push("Add", level.objects); insertObjects(objs); markDirty(); } },
   terrainHeight,
   validate: () => (level ? validateLevel(level) : []),
+  trees: () => trees.count, tset, joinShape, splitShape, setSolidShapes, units: () => unitsOf(selected).map((u) => ({ n: u.idx.length, solid: !!u.solid, pose: u.solid && { center: fromThreePos(u.solid.pose().center), size: u.solid.pose().size.toArray(), rot: unityEuler(fromThreeQuat(u.solid.pose().q)) } })), solids: () => view.solids.list.length,
   enterEdit, exitEdit, mirrorSelection, subtractSelection, selectLinked, selectSameColor, setSelMode,
   adjust, addItems, editItems, viewItems, fileItems, appItems, helpItems, shapeItems, shapeSelectItems, buildItems, selectItems, contextActions, setRightTab, setViewMode, findCommand,
   tool: () => ({ id: toolPanel.current?.id ?? null, values: { ...toolPanel.values }, objects: toolPanel.preview }),

@@ -79,7 +79,8 @@ export function validateLevel(level: Level, opts: { dependencies?: string[] } = 
 
   const ids = new Map<number, number>();
   level.objects.forEach((o: LevelObject, i) => {
-    if (ids.has(o.id)) add("error", `Duplicate object id ${o.id} (also object ${ids.get(o.id)})`, i);
+    // the game itself saves levels with these
+    if (ids.has(o.id)) add("warning", `Duplicate object id ${o.id} (also object ${ids.get(o.id)})`, i);
     else ids.set(o.id, i);
     if (!o.prefab) add("error", "Object has an empty prefab path", i);
     if (!finite(o.position) || !finite(o.rotation) || !finite(o.scale)) add("error", "Object has NaN or infinite values", i);
@@ -90,7 +91,6 @@ export function validateLevel(level: Level, opts: { dependencies?: string[] } = 
     if (o.concreteType !== 0 && !o.prefab.includes("concrete")) add("warning", `Concrete type ${o.concreteType} on an object that isn't concrete`, i);
     if (o.concreteType < 0 || o.concreteType > 4) add("warning", `Unknown concrete type ${o.concreteType} (known: 1 none, 2 slide, 3 box, 4 rail)`, i);
     if (o.flag !== 1) add("warning", `Object flag is ${o.flag}; every known level uses 1`, i);
-    if (o.unknownByte !== 0) add("warning", `Object's last byte is ${o.unknownByte}; every known level uses 0`, i);
   });
 
   const starts = level.objects.filter((o) => o.prefab === "Objects/PlayerStartPosition").length;

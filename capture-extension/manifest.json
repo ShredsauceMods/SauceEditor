@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Sauce Editor Helper",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Companion to Sauce Editor: play your edits in Shredsauce through a test slot, and capture your own levels. Never stores your API key, password or cookies.",
   "minimum_chrome_version": "111",
   "permissions": [
@@ -43,8 +43,8 @@
     },
     {
       "matches": [
-        "https://shredmods.github.io/SauceEditor/*",
-        "https://shredmods.github.io/sauceeditor/*"
+        "https://shredsaucemods.github.io/SauceEditor/*",
+        "https://shredsaucemods.github.io/sauceeditor/*"
       ],
       "js": [
         "src/editor-bridge.js"

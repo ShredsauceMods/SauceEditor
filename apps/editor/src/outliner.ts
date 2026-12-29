@@ -13,6 +13,8 @@ export interface OutlinerActions {
   groupMenu(g: Group, x: number, y: number): void;
   renameGroup(g: Group): void;
   title(): string;
+  /** All blocks of the shape object i belongs to (its main one last), or null. */
+  shape(i: number): number[] | null;
   /** Right-click on objects: select them first, then show the menu. */
   menu(x: number, y: number): void;
 }
@@ -74,13 +76,15 @@ export class Outliner {
     const add = (r: Row, on: { name?: (e: MouseEvent) => void; dbl?: () => void; menu?: (e: MouseEvent) => void }) => frag.append(this.row(r, last, on));
     const pick = (idx: number[]) => (e: MouseEvent) => this.actions.select(idx, e.ctrlKey || e.metaKey ? "toggle" : e.shiftKey ? "add" : "set");
     const item = (i: number, depth: number) => {
-      const o = objs[i]!, start = o.prefab === START;
-      add({ name: start ? "Player start" : displayName(o.prefab), icon: start ? "person" : "box", depth, idx: [i], cls: "oitem" }, {
-        name: pick([i]), dbl: () => this.actions.frame([i]),
+      const o = objs[i]!, start = o.prefab === START, all = this.actions.shape(i);
+      add({ name: start ? "Player start" : displayName(o.prefab), icon: start ? "person" : all ? "shape" : "box", meta: all ? `${all.length} blocks` : undefined, depth, idx: all ?? [i], cls: "oitem" }, {
+        name: pick(all ?? [i]), dbl: () => this.actions.frame(all ?? [i]),
         menu: (e) => { if (!this.selected.has(i)) this.actions.select([i], "set"); this.actions.menu(e.clientX, e.clientY); },
       });
     };
+    const units = (idx: number[]) => idx.filter((i) => { const s = this.actions.shape(i); return !s || s[s.length - 1] === i; });
     const items = (idx: number[], depth: number) => {
+      idx = units(idx);
       for (const i of idx.slice(0, ROW_LIMIT)) item(i, depth);
       if (idx.length > ROW_LIMIT) frag.append(Object.assign(document.createElement("div"), { className: "muted pad", textContent: `${(idx.length - ROW_LIMIT).toLocaleString()} more: use search` }));
     };
@@ -98,7 +102,7 @@ export class Outliner {
       idx.forEach((i) => grouped.add(i));
       if (q && !group.name.toLowerCase().includes(q)) { idx.forEach((i) => grouped.delete(i)); continue; }
       n++;
-      add({ name: group.name, icon: "category", meta: `${ids.length}`, depth: d, idx, key: `g:${group.id}`, cls: "ogroup" }, {
+      add({ name: group.name, icon: "category", meta: `${units(idx).length}`, depth: d, idx, key: `g:${group.id}`, cls: "ogroup" }, {
         name: pick(idx), dbl: () => this.actions.renameGroup(group), menu: (e) => this.actions.groupMenu(group, e.clientX, e.clientY),
       });
       if (this.isOpen(`g:${group.id}`, ids.length)) items(idx, d + 1);
@@ -118,7 +122,7 @@ export class Outliner {
     for (const c of [...kinds.keys()].sort((a, b) => CATEGORIES.indexOf(a) - CATEGORIES.indexOf(b))) {
       const types = [...kinds.get(c)!].sort((a, b) => displayName(a[0]).localeCompare(displayName(b[0])));
       const all = types.flatMap((t) => t[1]); n++;
-      const folder = (name: string, key: string, idx: number[], depth: number) => add({ name, icon: "category", meta: idx.length.toLocaleString(), depth, idx, key, cls: "ohead", open: this.isOpen(key, idx.length) || (!!q && idx.length <= 50) }, {
+      const folder = (name: string, key: string, idx: number[], depth: number) => add({ name, icon: "category", meta: units(idx).length.toLocaleString(), depth, idx, key, cls: "ohead", open: this.isOpen(key, idx.length) || (!!q && idx.length <= 50) }, {
         name: (e) => { if (e.shiftKey || e.ctrlKey || e.metaKey) pick(idx)(e); else this.toggle(key, this.isOpen(key, idx.length)); },
         dbl: () => { this.actions.select(idx, "set"); this.actions.frame(idx); },
         menu: (e) => { this.actions.select(idx, "set"); this.actions.menu(e.clientX, e.clientY); },

@@ -1,7 +1,6 @@
 // Runs in the page's own JavaScript world (MAIN) at document_start, before the game loads.
-// Copies the game's network calls (XMLHttpRequest and fetch) and hands the copies to relay.js
-// via window.postMessage. Requests are never changed. The only response it can replace is a
-// level download, when the test slot is on.
+// It watches the game's network calls (XMLHttpRequest and fetch) WITHOUT changing them,
+// copies the interesting ones, and hands the copies to relay.js via window.postMessage.
 // Everything is wrapped in try/catch: a bug here must never break the game.
 (() => {
   if (window.__ssCaptureHooked) return;
@@ -10,7 +9,7 @@
   const MARK = "__ssCapture_v1";
   const MAX_BODY = 64 * 1024 * 1024; // ignore anything bigger than 64 MB
 
-  // Static game files to skip (engine, asset bundles, media).
+  // Static game files we never care about (engine, asset bundles, media).
   const ASSET_RE = /(\.(wasm|data|unityweb|framework\.js|loader\.js|js|css|png|jpe?g|webp|gif|svg|mp3|ogg|wav|woff2?|ttf|br|gz)(\?|$))|\/assets\//i;
   // Calls whose bodies are worth copying: the API, and anything mentioning levels.
   const BODY_RE = /\/api\/|level/i;
@@ -60,11 +59,7 @@
     return 0;
   }
 
-  function dropIfTooBig(x) {
-    if (size(x) > MAX_BODY) { x.data = null; x.kind = "too-big"; }
-  }
-
-  // ---------- XMLHttpRequest ----------
+  // ---------- XMLHttpRequest (what Unity WebGL normally uses) ----------
   const XO = XMLHttpRequest.prototype.open;
   const XS = XMLHttpRequest.prototype.send;
   const XH = XMLHttpRequest.prototype.setRequestHeader;
@@ -96,8 +91,8 @@
               else if (rt === "blob" && this.response) response = { kind: "bytes", data: await this.response.arrayBuffer() };
               else if (rt === "json") response = { kind: "text", data: JSON.stringify(this.response) };
             }
-            dropIfTooBig(request);
-            dropIfTooBig(response);
+            if (size(request) > MAX_BODY) request.data = null, request.kind = "too-big";
+            if (size(response) > MAX_BODY) response.data = null, response.kind = "too-big";
             post({
               via: "xhr", method: info.method, url: info.url, status: this.status,
               requestContentType: info.headers["content-type"] || "",
@@ -161,8 +156,8 @@
               request = await info.req;
               response = { kind: "bytes", data: await copy.arrayBuffer() };
             }
-            dropIfTooBig(request);
-            dropIfTooBig(response);
+            if (size(request) > MAX_BODY) request.data = null, request.kind = "too-big";
+            if (size(response) > MAX_BODY) response.data = null, response.kind = "too-big";
             post({
               via: "fetch", method: info.method, url: info.url, status: res.status,
               requestContentType: info.ct, responseContentType: res.headers.get("content-type") || "",

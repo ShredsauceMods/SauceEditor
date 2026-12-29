@@ -1,8 +1,6 @@
 import * as THREE from "three";
 import { settings } from "./settings";
 
-const moveKeys = () => new Set(Object.values(settings.camKeys));
-
 /**
  * Viewport navigation, following the chosen keymap:
  *  Blender: middle drag orbit · Shift+middle pan · Ctrl+middle zoom · Alt+left orbit (no middle button)
@@ -11,6 +9,7 @@ const moveKeys = () => new Set(Object.values(settings.camKeys));
  *           to it), Q/E down/up, right-drag turns the view, middle drag pans, Alt+left orbits
  *  All:     wheel zooms toward the cursor · right-drag + WASD/QE flies · numpad views
  */
+const moveKeys = () => new Set(Object.values(settings.camKeys));
 export class CameraRig {
   target = new THREE.Vector3(0, 380, -900);
   private spherical = new THREE.Spherical(160, 1.05, Math.PI);
@@ -28,6 +27,8 @@ export class CameraRig {
   moved: (() => void) | null = null;
   /** Set by the editor: true while keys belong to something else (an operation being typed). */
   keysBlocked: () => boolean = () => false;
+  /** Set by the editor: does Shift + this key do something else (Shift+D duplicates)? */
+  shiftTaken: (code: string) => boolean = () => false;
 
   constructor(readonly camera: THREE.PerspectiveCamera, private dom: HTMLElement) {
     dom.addEventListener("pointerdown", this.onDown);
@@ -51,22 +52,27 @@ export class CameraRig {
   }
 
   get busy(): boolean { return this.dragging !== null; }
+  /** Where the camera is, as plain numbers. */
+  get pose(): number[] { const s = this.spherical; return [...this.target.toArray(), s.radius, s.phi, s.theta]; }
+  set pose(v: number[]) { this.target.fromArray(v); this.spherical.set(v[3]!, v[4]!, v[5]!); this.apply(); }
 
   /** Shredsauce layout: is this a camera key right now (plain W/A/S/D/Q/E, not typing in a box)? */
   walkKey(e: KeyboardEvent): boolean {
     if (settings.keymap !== "shredsauce" || !moveKeys().has(e.code)) return false;
-    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+    if (e.ctrlKey || e.metaKey || e.altKey) return false;
+    // Shift = faster. Already moving, Shift + any camera key keeps moving; standing still, a key with its own Shift shortcut does that instead.
+    if (e.shiftKey && this.shiftTaken(e.code) && !Object.values(settings.camKeys).some((k) => k !== e.code && this.keys.has(k)) && !this.keys.has(e.code)) return false;
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return false;
     return !this.keysBlocked();
   }
 
   private onDown = (e: PointerEvent) => {
-    const middlePans = settings.keymap === "unity" || settings.keymap === "shredsauce";
+    const unity = settings.keymap === "unity" || settings.keymap === "shredsauce";
     if (e.button === 0 && e.altKey) {
       this.dragging = "orbit";
     } else if (e.button === 1) {
-      this.dragging = middlePans ? "pan" : e.shiftKey ? "pan" : e.ctrlKey || e.metaKey ? "zoom" : "orbit";
+      this.dragging = unity ? "pan" : e.shiftKey ? "pan" : e.ctrlKey || e.metaKey ? "zoom" : "orbit";
     } else if (e.button === 2 && e.altKey) {
       this.dragging = "zoom";
     } else if (e.button === 2) {
@@ -160,13 +166,16 @@ export class CameraRig {
   view(which: "front" | "back" | "right" | "left" | "top" | "bottom"): void {
     const map = { front: [Math.PI / 2, Math.PI], back: [Math.PI / 2, 0], right: [Math.PI / 2, -Math.PI / 2], left: [Math.PI / 2, Math.PI / 2], top: [0.001, Math.PI], bottom: [Math.PI - 0.001, Math.PI] } as const;
     const [phi, theta] = map[which];
-    this.orbitTo(phi, theta);
+    this.spherical.phi = phi; this.spherical.theta = theta;
+    this.apply();
   }
 
   /** Look at the target from the side `dir` points to (three.js space). */
   viewFromDir(dir: THREE.Vector3): void {
     const s = new THREE.Spherical().setFromVector3(dir.clone().normalize());
-    this.orbitTo(THREE.MathUtils.clamp(s.phi, 0.001, Math.PI - 0.001), s.theta);
+    this.spherical.phi = THREE.MathUtils.clamp(s.phi, 0.001, Math.PI - 0.001);
+    this.spherical.theta = s.theta;
+    this.apply();
   }
 
   orbitTo(phi: number, theta: number): void {

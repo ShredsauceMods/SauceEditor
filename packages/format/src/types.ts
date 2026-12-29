@@ -19,8 +19,8 @@ export interface LevelObject {
   color: Rgb | null;
   /** Concrete type: see CONCRETE_TYPES. 0 on everything that isn't concrete, and on concrete in older levels. */
   concreteType: number;
-  /** Always 0 so far. Meaning unknown. */
-  unknownByte: number;
+  /** Text the game keeps with some objects: a custom feature's ID. null on everything else. */
+  data: string | null;
 }
 
 export interface Heightmap {
@@ -50,14 +50,14 @@ export interface Level {
   worldSize: Vec3;
   heightmap: Heightmap;
   paint: TerrainPaint;
-  /** Records of 48 bytes each, not decoded yet; kept as-is. */
-  unknownRecords: Uint8Array[];
+  /** The terrain's trees, 48 bytes each: see trees.ts. */
+  trees: Uint8Array[];
   objects: LevelObject[];
   /** Bytes after the object list (4 zero bytes in every sample). Kept as-is. */
   trailing: Uint8Array;
 }
 
-export const UNKNOWN_RECORD_SIZE = 48;
+export const TREE_SIZE = 48;
 export const SUPPORTED_VERSIONS = [5] as const;
 
 /** The game editor's concrete type menu, by stored value. Confirmed with one block of each (Dec 2026). */

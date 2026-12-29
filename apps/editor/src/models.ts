@@ -1,5 +1,6 @@
 import { readZip } from "./zip";
 import * as THREE from "three";
+import { drawing } from "./pictures";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
@@ -50,6 +51,9 @@ function packUrl(files: Map<string, Uint8Array>, path: string, type: string): st
 }
 let packFiles: Map<string, Uint8Array> = new Map();
 const cache = new Map<string, Promise<PrefabModel>>();
+const boxes = new Map<string, THREE.Box3>();
+/** A loaded model's own bounding box, whether or not the level has one of these objects. */
+export const boxOf = (prefab: string): THREE.Box3 | null => boxes.get(prefab) ?? null;
 const texLoader = new THREE.TextureLoader();
 const objLoader = new OBJLoader();
 
@@ -63,18 +67,23 @@ export async function loadManifest(): Promise<Manifest> {
 }
 export function getManifest(): Manifest | null { return manifest; }
 
+/** Readable names for objects the game only has code names for. */
+const NAMES: Record<string, string> = { lighttower: "Light tower", bigcylinder: "Big cylinder", sbox: "S box", cbox: "C box", lightsource: "Light source", shinylightcube: "Light cube", PlayerStartPosition: "Player start" };
 export function displayName(prefab: string): string {
-  return manifest?.prefabs[prefab]?.name ?? prefab.split("/").pop() ?? prefab;
+  const letter = /\/letters\/(alp|num|sym)(.+)$/.exec(prefab);
+  if (letter) return letter[1] === "alp" ? `Letter ${letter[2]!.toUpperCase()}` : letter[1] === "num" ? `Number ${letter[2]}` : `Sign ${letter[2]}`;
+  const name = manifest?.prefabs[prefab]?.name ?? prefab.split("/").pop() ?? prefab;
+  return NAMES[name] ?? name;
 }
 export function iconUrl(prefab: string): string | null {
   const i = manifest?.prefabs[prefab]?.icon;
-  return i ? packUrl(packFiles, i, "image/png") : null;
+  return i ? packUrl(packFiles, i, "image/png") : drawing(prefab);
 }
 export function isConcrete(prefab: string): boolean { return prefab.includes("concrete"); }
 
-function placeholder(): PrefabModel {
-  const g = new THREE.BoxGeometry(2, 2, 2);
-  g.computeBoundingBox(); // selecting and framing read it
+/** Letters are saved about 100 times bigger than other objects, because their models are tiny. */
+function placeholder(prefab: string): PrefabModel {
+  const size = prefab.includes("/letters/") ? 0.02 : 2, g = new THREE.BoxGeometry(size, size, size);
   return {
     geometry: g,
     material: new THREE.MeshStandardMaterial({ color: 0xff9f43, roughness: 0.8, transparent: true, opacity: 0.85 }),
@@ -104,14 +113,35 @@ async function loadObj(path: string): Promise<THREE.BufferGeometry[]> {
   return out;
 }
 
+/** 1 = draw thin lines along the edges of blocks. Shared by every block material. */
+export const edgeLines = { value: 1 };
+/** Draws block edges in the shader: free for any number of blocks, and always one pixel wide. */
+function addEdgeLines(m: THREE.MeshStandardMaterial, bb: THREE.Box3): void {
+  const size = bb.getSize(new THREE.Vector3());
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uEdge = edgeLines; sh.uniforms.uMin = { value: bb.min.clone() }; sh.uniforms.uSize = { value: size };
+    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vBoxP; uniform vec3 uMin; uniform vec3 uSize;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvBoxP = (position - uMin) / uSize;");
+    sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vBoxP; uniform float uEdge;").replace("#include <opaque_fragment>", `#include <opaque_fragment>
+      if (uEdge > 0.0) {
+        vec3 w = max(fwidth(vBoxP), vec3(1e-6));
+        vec3 d = min(vBoxP, 1.0 - vBoxP);
+        vec3 px = d / w;
+        // on a face one distance is always 0; the next smallest is how many pixels away the nearest edge is
+        float lo = min(px.x, min(px.y, px.z)), hi = max(px.x, max(px.y, px.z)), mid = px.x + px.y + px.z - lo - hi;
+        float small = max(w.x, max(w.y, w.z)); // fade out when the whole block is only a few pixels
+        gl_FragColor.rgb *= 1.0 - 0.38 * uEdge * (1.0 - smoothstep(0.6, 1.5, mid)) * (1.0 - smoothstep(0.08, 0.3, small));
+      }`);
+  };
+  m.customProgramCacheKey = () => "block-edges";
+}
 async function build(prefab: string): Promise<PrefabModel> {
   await loadManifest();
   const info = manifest!.prefabs[prefab];
-  if (!info || info.meshes.length === 0) return placeholder();
+  if (!info || info.meshes.length === 0) return placeholder(prefab);
   try {
     const parts = (await Promise.all(info.meshes.map((m) => loadObj(m)))).flat();
     const geometry = parts.length === 1 ? parts[0]! : mergeGeometries(parts.map((p) => p.index ? p.toNonIndexed() : p), false);
-    if (!geometry) return placeholder();
+    if (!geometry) return placeholder(prefab);
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
     const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0.05, side: THREE.DoubleSide });
@@ -125,15 +155,19 @@ async function build(prefab: string): Promise<PrefabModel> {
     } else if (!isConcrete(prefab)) {
       material.color.set(0xd8d8d8);
     }
+    if (info.group === "Primitives") addEdgeLines(material, geometry.boundingBox!);
     return { geometry, material, placeholder: false };
   } catch (e) {
     console.warn("Model failed to load for", prefab, e);
-    return placeholder();
+    return placeholder(prefab);
   }
 }
 
 export function getModel(prefab: string): Promise<PrefabModel> {
   let p = cache.get(prefab);
-  if (!p) { p = build(prefab); cache.set(prefab, p); }
+  if (!p) {
+    p = build(prefab).then((m) => { if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); boxes.set(prefab, m.geometry.boundingBox!); return m; });
+    cache.set(prefab, p);
+  }
   return p;
 }

@@ -4,7 +4,7 @@ import {
   Magnet, Maximize2, Merge, Minus, MousePointer2, MousePointerClick, Move, MoveHorizontal, Pencil, Pipette, Play, Redo2, Repeat, Rotate3d, RotateCcw, RotateCw,
   Route, Ruler, Save, SaveAll, Scaling, Scissors, Settings, Share2, Snowflake, Spline, Square, SquareDashed, SquareSplitHorizontal, Star, Trash2, Undo2,
   Ungroup, VectorSquare, Waves, X, Grid3x3, Crosshair, Download, Import, Package, MountainSnow, Search, Check, Dot, Box, Circle, Sun, Wrench, Folder, History as HistoryIcon, ArrowUpFromLine, SquareSquare,
-  SquareRoundCorner, FoldVertical, TrendingUp, Flag, Cuboid, CircleDot, Plus, PersonStanding, SlidersHorizontal, PanelBottom, House, type IconNode,
+  SquareRoundCorner, FoldVertical, TrendingUp, Flag, Cuboid, CircleDot, Plus, PersonStanding, SlidersHorizontal, PanelBottom, House, TreePine, type IconNode,
 } from "lucide";
 
 /** All icons in the editor are Lucide (https://lucide.dev, ISC license). Add new ones here. */
@@ -20,7 +20,7 @@ const SET = {
   hole: Scissors, measure: Ruler, bridge: Merge, raise: ArrowUpDown, flatten: FoldVertical, wave: Waves, brush: Brush, mountain: MountainSnow,
   search: Search, check: Check, dot: Dot, box: Box, solid: Circle, colors: Sun, tool: Wrench, category: Folder, history: HistoryIcon, layers: Layers,
   extrude: ArrowUpFromLine, inset: SquareSquare, bevel: SquareRoundCorner, jumps: TrendingUp, deco: Flag, cube: Cuboid, pivot: CircleDot, plus: Plus, minus: Minus,
-  person: PersonStanding, options: SlidersHorizontal, shelf: PanelBottom, home: House,
+  person: PersonStanding, options: SlidersHorizontal, shelf: PanelBottom, home: House, tree: TreePine,
 } satisfies Record<string, IconNode>;
 export type IconName = keyof typeof SET;
 

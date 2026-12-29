@@ -10,7 +10,7 @@ export interface LevelJson {
   worldSize: Level["worldSize"];
   heightmap: { width: number; height: number; heights: string };
   paint: { width: number; height: number; unknownInt: number; layerIds: number[]; weights: string };
-  unknownRecords: string[];
+  trees: string[];
   objects: Level["objects"];
   trailing: string;
 }
@@ -37,7 +37,7 @@ export function levelToJson(level: Level): LevelJson {
     worldSize: level.worldSize,
     heightmap: { width: level.heightmap.width, height: level.heightmap.height, heights: f32ToB64(level.heightmap.heights) },
     paint: { ...level.paint, layerIds: [...level.paint.layerIds], weights: f32ToB64(level.paint.weights) },
-    unknownRecords: level.unknownRecords.map(toB64),
+    trees: level.trees.map(toB64),
     objects: level.objects,
     trailing: toB64(level.trailing),
   };
@@ -51,8 +51,8 @@ export function levelFromJson(j: LevelJson): Level {
     worldSize: j.worldSize,
     heightmap: { width: j.heightmap.width, height: j.heightmap.height, heights: b64ToF32(j.heightmap.heights) },
     paint: { width: j.paint.width, height: j.paint.height, unknownInt: j.paint.unknownInt, layerIds: j.paint.layerIds, weights: b64ToF32(j.paint.weights) },
-    unknownRecords: j.unknownRecords.map(fromB64),
-    objects: j.objects.map((o) => ({ ...o, color: o.color ?? null })),
+    trees: (j.trees ?? (j as { unknownRecords?: string[] }).unknownRecords ?? []).map(fromB64),
+    objects: j.objects.map((o) => ({ ...o, color: o.color ?? null, data: o.data ?? null })),
     trailing: fromB64(j.trailing),
   };
 }

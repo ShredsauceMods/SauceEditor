@@ -1,9 +1,9 @@
 import type { LevelObject } from "@sauce/format";
 
 /** Copies of the ground (only the parts a change touched). */
-export interface TerrainSnap { heights?: Float32Array; weights?: Float32Array }
+export interface TerrainSnap { heights?: Float32Array; weights?: Float32Array; trees?: Uint8Array[] }
 /** Editor state that goes back together with the objects: what was selected (ids) and the groups. */
-export interface Extra { selection: number[]; groups: unknown }
+export interface Extra { selection: number[]; groups: unknown; /** blocks split up by hand */ loose?: string[] }
 interface Entry { label: string; objects: LevelObject[]; terrain?: TerrainSnap; extra?: Extra }
 
 /** Undo history of the object list, plus the ground for terrain edits. */
@@ -40,6 +40,8 @@ export class History {
     return s;
   }
   clear(): void { this.stamp++; this.undoStack = []; this.redoStack = []; }
+  /** What each step was called, newest first. */
+  get labels(): string[] { return this.undoStack.map((e) => e.label).reverse(); }
   get canUndo(): boolean { return this.undoStack.length > 0; }
   get canRedo(): boolean { return this.redoStack.length > 0; }
   /** Ground copies are big: keep only the newest few (older entries still undo their objects). */
@@ -50,7 +52,7 @@ export class History {
 }
 
 export function copyTerrain(t: TerrainSnap): TerrainSnap {
-  return { heights: t.heights ? new Float32Array(t.heights) : undefined, weights: t.weights ? new Float32Array(t.weights) : undefined };
+  return { heights: t.heights ? new Float32Array(t.heights) : undefined, weights: t.weights ? new Float32Array(t.weights) : undefined, trees: t.trees && [...t.trees] };
 }
 
 export function clone(objects: LevelObject[]): LevelObject[] {

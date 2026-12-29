@@ -1,10 +1,10 @@
 import { FormatError, Reader, Writer } from "./binary.js";
-import { SUPPORTED_VERSIONS, UNKNOWN_RECORD_SIZE, type Level, type LevelObject, type Rgb } from "./types.js";
+import { SUPPORTED_VERSIONS, TREE_SIZE, type Level, type LevelObject, type Rgb } from "./types.js";
 
 // Sanity limits so a corrupt file fails cleanly instead of allocating gigabytes.
 const MAX_GRID = 8193;
 const MAX_LAYERS = 64;
-const MAX_UNKNOWN_RECORDS = 1_000_000;
+const MAX_TREES = 1_000_000;
 const MAX_OBJECTS = 5_000_000;
 
 /** Parse a level ("saveString" / levelData.bin). Throws FormatError with a byte offset on bad input. */
@@ -35,10 +35,10 @@ export function readLevel(bytes: Uint8Array): Level {
   for (let i = 0; i < layers; i++) layerIds.push(r.i32("paint layer id"));
   const weights = r.f32array(pw * ph * layers, "paint weights");
 
-  const nUnknown = r.i32("unknown record count");
-  checkRange(nUnknown, 0, MAX_UNKNOWN_RECORDS, "unknown record count", r.pos - 4);
-  const unknownRecords: Uint8Array[] = [];
-  for (let i = 0; i < nUnknown; i++) unknownRecords.push(r.raw(UNKNOWN_RECORD_SIZE, `unknown record ${i}`));
+  const nTrees = r.i32("tree count");
+  checkRange(nTrees, 0, MAX_TREES, "tree count", r.pos - 4);
+  const trees: Uint8Array[] = [];
+  for (let i = 0; i < nTrees; i++) trees.push(r.raw(TREE_SIZE, `tree ${i}`));
 
   const count = r.i32("object count");
   checkRange(count, 0, MAX_OBJECTS, "object count", r.pos - 4);
@@ -56,8 +56,10 @@ export function readLevel(bytes: Uint8Array): Level {
     if (hasColor > 1) throw new FormatError(`${what} ("${prefab}"): unexpected color flag ${hasColor}`, start);
     const color: Rgb | null = hasColor ? [r.f32(what), r.f32(what), r.f32(what)] : null;
     const concreteType = r.i32(what);
-    const unknownByte = r.u8(what);
-    objects.push({ id, prefab, position, rotation, scale, flag, color, concreteType, unknownByte });
+    const hasData = r.u8(what);
+    if (hasData > 1) throw new FormatError(`${what} ("${prefab}"): unexpected data flag ${hasData}`, r.pos - 1);
+    const data = hasData ? r.string(`${what} data`) : null;
+    objects.push({ id, prefab, position, rotation, scale, flag, color, concreteType, data });
   }
 
   const trailing = r.raw(r.remaining, "trailing bytes");
@@ -68,7 +70,7 @@ export function readLevel(bytes: Uint8Array): Level {
     worldSize,
     heightmap: { width: hw, height: hh, heights },
     paint: { width: pw, height: ph, unknownInt: pUnknown, layerIds, weights },
-    unknownRecords,
+    trees,
     objects,
     trailing,
   };
@@ -96,8 +98,8 @@ export function writeLevel(level: Level): Uint8Array {
   for (const id of paint.layerIds) w.i32(id);
   w.f32array(paint.weights);
 
-  w.i32(level.unknownRecords.length);
-  for (const rec of level.unknownRecords) w.raw(rec);
+  w.i32(level.trees.length);
+  for (const rec of level.trees) w.raw(rec);
 
   w.i32(level.objects.length);
   for (const o of level.objects) {
@@ -114,7 +116,8 @@ export function writeLevel(level: Level): Uint8Array {
       w.u8(0);
     }
     w.i32(o.concreteType);
-    w.u8(o.unknownByte);
+    w.u8(o.data == null ? 0 : 1);
+    if (o.data != null) w.string(o.data);
   }
 
   w.raw(level.trailing);
@@ -129,13 +132,13 @@ export function structuralIssues(level: Level): string[] {
   if (hm.heights.length !== hm.width * hm.height) out.push(`heightmap has ${hm.heights.length} values, expected ${hm.width * hm.height}`);
   const expected = paint.width * paint.height * paint.layerIds.length;
   if (paint.weights.length !== expected) out.push(`paint has ${paint.weights.length} weights, expected ${expected}`);
-  level.unknownRecords.forEach((r, i) => {
-    if (r.length !== UNKNOWN_RECORD_SIZE) out.push(`unknown record ${i} is ${r.length} bytes, expected ${UNKNOWN_RECORD_SIZE}`);
+  level.trees.forEach((r, i) => {
+    if (r.length !== TREE_SIZE) out.push(`tree ${i} is ${r.length} bytes, expected ${TREE_SIZE}`);
   });
   level.objects.forEach((o, i) => {
     if (!Number.isInteger(o.id) || o.id < -2147483648 || o.id > 2147483647) out.push(`object ${i}: id must be a 32-bit integer`);
     if (!Number.isInteger(o.concreteType) || o.concreteType < -2147483648 || o.concreteType > 2147483647) out.push(`object ${i}: concreteType must be a 32-bit integer`);
-    if (o.flag < 0 || o.flag > 255 || o.unknownByte < 0 || o.unknownByte > 255) out.push(`object ${i}: byte field out of range`);
+    if (o.flag < 0 || o.flag > 255) out.push(`object ${i}: byte field out of range`);
   });
   return out;
 }
@@ -146,5 +149,5 @@ function checkRange(v: number, min: number, max: number, what: string, offset: n
 
 function estimateSize(level: Level): number {
   return 64 + level.heightmap.heights.byteLength + level.paint.weights.byteLength +
-    level.unknownRecords.length * UNKNOWN_RECORD_SIZE + level.objects.length * 120 + level.trailing.length;
+    level.trees.length * TREE_SIZE + level.objects.length * 120 + level.trailing.length;
 }

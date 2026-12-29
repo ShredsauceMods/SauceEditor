@@ -59,7 +59,7 @@ function info(level: Level, bytes: number): void {
   console.log(`Format v${level.version}, ${bytes.toLocaleString()} bytes`);
   console.log(`World size: ${level.worldSize.join(" x ")}`);
   console.log(`Heightmap ${level.heightmap.width}x${level.heightmap.height}; paint ${level.paint.width}x${level.paint.height} with layers [${level.paint.layerIds.join(", ")}]`);
-  console.log(`Unknown 48-byte records: ${level.unknownRecords.length}`);
+  console.log(`Trees: ${level.trees.length}`);
   console.log(`Objects: ${level.objects.length} (${colored} tinted)`);
   for (const [k, v] of [...counts].sort((a, b) => b[1] - a[1])) console.log(`  ${String(v).padStart(6)}  ${k}`);
   const rf = remoteFeatures(level);

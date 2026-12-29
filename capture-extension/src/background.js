@@ -459,8 +459,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await setTestLevel(msg.b64, msg.title, sender.tab.id);
     }
     const { testSlot = {} } = await chrome.storage.local.get("testSlot");
-    const game = await chrome.tabs.query({ url: "https://shredsauce.com/*" });
-    return { ok: true, version: TOOL_VERSION, slot: !!(testSlot.enabled && testSlot.urlid), gameOpen: game.length > 0 };
+    const game = await chrome.tabs.query({ url: "https://shredsauce.com/*" }), slot = !!(testSlot.enabled && testSlot.urlid);
+    // no game open yet: open the test level (a game tab that's already there notices by itself)
+    const opened = msg.type === "ss-editor-test" && slot && !game.length && /^[A-Za-z0-9]{4,16}$/.test(testSlot.urlid);
+    if (opened) await chrome.tabs.create({ url: `https://shredsauce.com/level/${testSlot.urlid}/test` });
+    return { ok: true, version: TOOL_VERSION, slot, gameOpen: game.length > 0, ...(opened ? { opened } : {}) };
   })().then(sendResponse, () => sendResponse({ ok: false, message: "The helper couldn't keep this level." }));
   return true;
 });

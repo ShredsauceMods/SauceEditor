@@ -28,6 +28,7 @@ export const ACTIONS: KeyAction[] = [
   { id: "redo", label: "Redo", group: "General", ctx: "always", defaults: { all: B("Ctrl+Shift+KeyZ", "Ctrl+KeyY") } },
 
   { id: "search", label: "Search commands", group: "General", ctx: "always", defaults: { all: B("F3") } },
+  { id: "full", label: "Hide panels", group: "General", ctx: "always", plain: true, defaults: { all: B("Shift+Space") } },
   { id: "add", label: "Add menu", group: "Objects", ctx: "object", plain: true, defaults: { shredsauce: B("Space"), unity: B("Space"), blender: B("Shift+KeyA") } },
   { id: "grab", label: "Move (type a value)", group: "Objects", ctx: "object", defaults: { all: B("KeyG") } },
   { id: "rotate", label: "Rotate (type a value)", group: "Objects", ctx: "object", defaults: { blender: B("KeyR"), shredsauce: B("KeyR") } },

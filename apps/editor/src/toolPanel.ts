@@ -27,6 +27,8 @@ export interface Result {
   replace?: Iterable<number>;
   /** The objects are whole copies of these (in this order), so grouped things stay grouped. */
   copiesOf?: number[];
+  /** Called when the result goes into the level. */
+  keep?: () => void;
   info?: string;
   /** Extra lines and dots to draw (paths, measurements, the red cutter). */
   lines?: [THREE.Vector3, THREE.Vector3][];
