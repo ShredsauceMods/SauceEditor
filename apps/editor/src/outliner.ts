@@ -102,10 +102,10 @@ export class Outliner {
       idx.forEach((i) => grouped.add(i));
       if (q && !group.name.toLowerCase().includes(q)) { idx.forEach((i) => grouped.delete(i)); continue; }
       n++;
-      add({ name: group.name, icon: "category", meta: `${units(idx).length}`, depth: d, idx, key: `g:${group.id}`, cls: "ogroup" }, {
+      add({ name: group.name, icon: "category", meta: `${units(idx).length}`, depth: d, idx, key: `g:${group.id}`, cls: "ogroup", open: this.isOpen(`g:${group.id}`, units(idx).length) }, {
         name: pick(idx), dbl: () => this.actions.renameGroup(group), menu: (e) => this.actions.groupMenu(group, e.clientX, e.clientY),
       });
-      if (this.isOpen(`g:${group.id}`, ids.length)) items(idx, d + 1);
+      if (this.isOpen(`g:${group.id}`, units(idx).length)) items(idx, d + 1);
     }
 
     // everything else: kind → type → object
@@ -122,17 +122,17 @@ export class Outliner {
     for (const c of [...kinds.keys()].sort((a, b) => CATEGORIES.indexOf(a) - CATEGORIES.indexOf(b))) {
       const types = [...kinds.get(c)!].sort((a, b) => displayName(a[0]).localeCompare(displayName(b[0])));
       const all = types.flatMap((t) => t[1]); n++;
-      const folder = (name: string, key: string, idx: number[], depth: number) => add({ name, icon: "category", meta: units(idx).length.toLocaleString(), depth, idx, key, cls: "ohead", open: this.isOpen(key, idx.length) || (!!q && idx.length <= 50) }, {
-        name: (e) => { if (e.shiftKey || e.ctrlKey || e.metaKey) pick(idx)(e); else this.toggle(key, this.isOpen(key, idx.length)); },
+      const folder = (name: string, key: string, idx: number[], depth: number) => add({ name, icon: "category", meta: units(idx).length.toLocaleString(), depth, idx, key, cls: "ohead", open: this.isOpen(key, units(idx).length) || (!!q && idx.length <= 50) }, {
+        name: (e) => { if (e.shiftKey || e.ctrlKey || e.metaKey) pick(idx)(e); else this.toggle(key, this.isOpen(key, units(idx).length)); },
         dbl: () => { this.actions.select(idx, "set"); this.actions.frame(idx); },
         menu: (e) => { this.actions.select(idx, "set"); this.actions.menu(e.clientX, e.clientY); },
       });
       folder(c, `c:${c}`, all, d);
-      if (!this.isOpen(`c:${c}`, all.length) && !(q && all.length <= 50)) continue;
+      if (!this.isOpen(`c:${c}`, units(all).length) && !(q && all.length <= 50)) continue;
       for (const [prefab, idx] of types) {
         if (types.length === 1 || idx.length === 1) { items(idx, d + 1); continue; }
         folder(displayName(prefab), `t:${prefab}`, idx, d + 1);
-        if (this.isOpen(`t:${prefab}`, idx.length) || (q && idx.length <= 50)) items(idx, d + 2);
+        if (this.isOpen(`t:${prefab}`, units(idx).length) || (q && idx.length <= 50)) items(idx, d + 2);
       }
     }
     if (q && !n) frag.append(Object.assign(document.createElement("div"), { className: "muted pad", textContent: "Nothing found" }));

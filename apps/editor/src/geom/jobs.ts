@@ -78,7 +78,7 @@ export function solveNow(jobs: FitJob[], limit = 1200): Solved[][] {
 let worker: Worker | null = null;
 export function stopSolving(): void { worker?.terminate(); worker = null; }
 /** Solve in the background; calls back once, with the number of blocks. A newer request replaces an older one. */
-export function solveAhead(jobs: FitJob[], ready: (blocks: number) => void): void {
+export function solveAhead(jobs: FitJob[], ready: (blocks: number) => void, ms = 2000): void {
   stopSolving();
   const count = () => ready(jobs.reduce((n, j) => n + (done.get(keyOf(j))?.length ?? 0), 0));
   const todo = jobs.filter((j) => !done.has(keyOf(j)));
@@ -88,6 +88,6 @@ export function solveAhead(jobs: FitJob[], ready: (blocks: number) => void): voi
     let left = todo.length;
     w.onmessage = (e: MessageEvent<{ i: number; r: Solved[] }>) => { if (worker !== w) return; keep(keyOf(todo[e.data.i]!), e.data.r); if (!--left) { stopSolving(); count(); } };
     w.onerror = () => { if (worker === w) stopSolving(); };
-    w.postMessage({ jobs: todo, ms: 2000 });
+    w.postMessage({ jobs: todo, ms });
   } catch { stopSolving(); }
 }

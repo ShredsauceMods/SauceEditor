@@ -275,7 +275,7 @@ function scheduleRecovery(): void {
   recoveryTimer = window.setTimeout(async () => {
     recoveryTimer = 0;
     if (!level || !dirty) return;
-    if (modal || gizmo.dragging || stroke || edit?.modal) { scheduleRecovery(); return; }
+    if (modal || gizmo.dragging || stroke || edit?.modal || settling) { scheduleRecovery(); return; }
     let bytes: Uint8Array;
     try { bytes = writeLevel(level); } catch { return; }
     keepTab(bytes);
@@ -304,6 +304,7 @@ async function reopenTab(): Promise<boolean> {
 window.addEventListener("pagehide", () => { if (level) keepCamera(rig.pose); });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "hidden" || !level) return;
+  settle();
   keepCamera(rig.pose);
   if (dirty && !modal && !gizmo.dragging && !stroke && !unitDrag) try { keepTab(writeLevel(level)); } catch { /* the next copy will do */ }
 });
@@ -341,7 +342,7 @@ async function recover(r: Recovery): Promise<void> {
 async function openFile(f: OpenedFile): Promise<boolean> {
   try {
     const lvl = readLevel(f.bytes);
-    toolPanel.cancel(); groups.flush();
+    toolPanel.cancel(); groups.flush(); dropSettling();
     clearTimeout(recoveryTimer); recoveryTimer = 0;
     if (level && dirty) clearRecovery(); // you chose to open this one without saving
     recoveryKey = `r${Date.now()}`;
@@ -407,6 +408,7 @@ async function openPractice(check = false): Promise<void> {
 const safeName = (s: string) => s.replace(/[^\p{L}\p{N} ._-]+/gu, "").trim() || "level";
 
 async function doSave(askForPath: boolean): Promise<void> {
+  settle();
   if (!level) return;
   if (edit) exitEdit(true);
   const name = `${safeName(title())}.levelData.bin`;
@@ -461,6 +463,7 @@ function testStart(from: TestFrom): { pos: THREE.Vector3; dir: THREE.Vector3 } |
 }
 
 async function doTest(from: TestFrom = settings.testFrom): Promise<void> {
+  settle();
   if (!level) return;
   if (edit) exitEdit(true);
   if (from === "feature" && !selected.size) { toast("Select a feature first."); return; }
@@ -508,14 +511,33 @@ function syncTestButton(): void {
   tip($("btnTest"), "", shownKey(settings.testFrom === "here" ? "testHere" : "test"));
 }
 
-viewportEl.addEventListener("dragover", (e) => { e.preventDefault(); $("dropHint").classList.add("drag"); $("dropHint").classList.toggle("over", !!level); $("dropHint").style.display = "grid"; });
-viewportEl.addEventListener("dragleave", () => { $("dropHint").classList.remove("drag"); if (level) $("dropHint").style.display = "none"; });
+// ---------- drags ----------
+// The browser's own drag (of text, links or pictures) would cut one of ours off halfway.
+window.addEventListener("dragstart", (e) => e.preventDefault(), true);
+/** The mouse button being held, or -1, and what it was pressed on. */
+let held = -1, heldOn: EventTarget = canvas;
+/** Finish a drag whose release never reached the page. */
+function letGo(e: PointerEvent): void {
+  const button = held; held = -1;
+  if (button >= 0) heldOn.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: true, button, buttons: 0, clientX: lastMouse.x, clientY: lastMouse.y }));
+}
+window.addEventListener("pointerdown", (e) => { if (held < 0) { held = e.button; heldOn = e.target ?? canvas; } }, true);
+window.addEventListener("pointerup", (e) => { if (!e.buttons) held = -1; }, true);
+window.addEventListener("pointercancel", letGo, true);
+window.addEventListener("pointermove", (e) => { if (held >= 0 && e.pointerType === "mouse" && !e.buttons) letGo(e); }, true);
+
+const withFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files");
+viewportEl.addEventListener("dragover", (e) => { if (!withFiles(e)) return; e.preventDefault(); $("dropHint").classList.add("drag"); $("dropHint").classList.toggle("over", !!level); $("dropHint").style.display = "grid"; });
+const hideDrop = () => { $("dropHint").classList.remove("drag"); if (level) $("dropHint").style.display = "none"; };
+viewportEl.addEventListener("dragleave", (e) => { if (!viewportEl.contains(e.relatedTarget as Node | null)) hideDrop(); });
+// a file let go next to the view must not replace the page (and your level) with that file
+for (const t of ["dragover", "drop"] as const) window.addEventListener(t, (e) => { if (!viewportEl.contains(e.target as Node)) { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = "none"; } });
 viewportEl.addEventListener("drop", async (e) => {
   e.preventDefault();
-  $("dropHint").classList.remove("drag");
+  hideDrop();
   const f = e.dataTransfer?.files?.[0];
   if (!f) return;
-  if (/\.(saucepart|json)$/i.test(f.name)) { if (level) $("dropHint").style.display = "none"; await importParts(await f.text()); return; }
+  if (/\.(saucepart|json)$/i.test(f.name)) { await importParts(await f.text()); return; }
   if (dirty && !(await ask("Discard unsaved changes?", "Discard"))) return;
   await openFile(await fromBytes(f.name, null, new Uint8Array(await f.arrayBuffer())));
 });
@@ -593,9 +615,32 @@ function activeTurn(): THREE.Quaternion {
   if (!level || a < 0) return new THREE.Quaternion();
   return view.solidAt(level, a)?.pose().q ?? toThreeQuat(level.objects[a]!.rotation).normalize();
 }
+/** A resized shape whose blocks are being worked out in the background. Until then it's drawn stretched. */
+let settling: { finish: () => void; units: Unit[] } | null = null;
+/** Finish it now: something is about to use the level. */
+function settle(): void { const s = settling; if (!s) return; settling = null; stopSolving(); s.finish(); }
+function dropSettling(): void { if (!settling) return; stopSolving(); for (const u of settling.units) if (u.solid) u.solid.stretch = null; settling = null; }
+function settleSoon(units: Unit[], finish: () => void): void {
+  const jobs: ReturnType<typeof planJobs> = [];
+  for (const u of units) {
+    const s = u.solid;
+    if (!s?.stretch) continue;
+    const mesh = meshOf(s.cells(), u.idx, styleIn(s));
+    editStatics = staticsNear(mesh.verts, new Set(u.idx));
+    jobs.push(...planJobs(planCommit(mesh, u.idx, commitCtx())));
+    editStatics = [];
+  }
+  const me = (settling = { units, finish });
+  const go = () => { if (settling === me) settle(); };
+  solveAhead(jobs, go, Math.max(300, 900 / Math.max(1, jobs.length)));
+  setTimeout(go, 5000);
+}
+for (const t of ["pointerdown", "keydown", "wheel"] as const) window.addEventListener(t, (e) => { if (settling && !(e instanceof WheelEvent && e.target === canvas) && !(e instanceof KeyboardEvent && (["Shift", "Control", "Alt", "Meta"].includes(e.key) || Object.values(settings.camKeys).includes(e.code)))) settle(); }, true);
+/** The look of a shape's parts, taken from its blocks. */
+const styleIn = (solid: Solid) => (st: number) => { const o = level!.objects.find((x) => x.id === solid.ids[Math.max(0, solid.mem.styles.indexOf(st))])!; return { prefab: o.prefab, color: o.color, concreteType: o.concreteType }; };
 /** Turn a changed shape into blocks and take over from the old ones. Returns the new objects. */
-function solveShape(cells: ShapeCell[], idx: number[], solid: Solid, frame: THREE.Quaternion, limit = 700): LevelObject[] {
-  const lv = level!, styleOf = (st: number) => { const o = lv.objects.find((x) => x.id === solid.ids[Math.max(0, solid.mem.styles.indexOf(st))])!; return { prefab: o.prefab, color: o.color, concreteType: o.concreteType }; };
+function solveShape(cells: ShapeCell[], idx: number[], solid: Solid, frame: THREE.Quaternion, limit = 450): LevelObject[] {
+  const styleOf = styleIn(solid);
   const mesh = meshOf(cells, idx, styleOf);
   editStatics = staticsNear(mesh.verts, new Set(idx));
   const r = commitMesh(mesh, idx, { ...commitCtx(), refRotation: () => frame, limit });
@@ -624,6 +669,18 @@ function rebuildStretched(units: Unit[]): void {
   fresh.forEach((_, i) => selected.add(i));
   view.solids.sync(level);
   view.rebuild(level).then(afterSelection);
+}
+/** Work out the blocks of the selected shapes again (or of all shapes), for ones made by an older version. */
+function rebuildBlocks(): void {
+  if (!level) return;
+  settle();
+  const picked = unitsOf(selected).filter((u) => u.solid), units = picked.length ? picked : unitsOf(view.solids.list.flatMap((s) => view.solids.members(s))).filter((u) => !u.idx.some((i) => view.isLocked(level!, i)));
+  if (!units.length) { toast("No reshaped blocks here."); return; }
+  history.push("Rebuild blocks", level.objects);
+  const was = units.reduce((n, u) => n + u.idx.length, 0), n0 = level.objects.length;
+  for (const u of units) u.solid!.stretch = new THREE.Matrix4();
+  status(`Rebuilding ${units.length}…`);
+  settleSoon(units, () => { rebuildStretched(units); markDirty(); refreshActions(); status(`Rebuilt ${units.length}: ${was} blocks became ${was + level!.objects.length - n0}`); });
 }
 /** Many blocks become one shape. The blocks stay as they are. */
 function joinShape(): void {
@@ -709,6 +766,7 @@ function groupMenu(g: Group, x: number, y: number): void {
 // ---------- selection ----------
 type SelMode = "set" | "add" | "toggle" | "remove";
 function setSelection(indices: Iterable<number>, mode: SelMode = "set"): void {
+  if (settling) { const ids = [...indices].map((i) => level?.objects[i]?.id); settle(); indices = level ? ids.map((id) => level!.objects.findIndex((o) => o.id === id)).filter((i) => i >= 0) : []; }
   toolPanel.cancel(); adjust.hide();
   if (edit) exitEdit(true);
   if (mode === "set") selected.clear();
@@ -861,6 +919,13 @@ function drawPlaceGhost(e: { clientX: number; clientY: number } | null): void {
   placeGhost.visible = true;
 }
 
+/** While dragging an object in from the shelf: show where it would land. */
+function previewDrop(prefab: string | null, e: { clientX: number; clientY: number }): void {
+  const was = armedPrefab;
+  if (prefab && !prefab.includes(":")) void getModel(prefab);
+  armedPrefab = prefab;
+  try { drawPlaceGhost(prefab && level && document.elementFromPoint(e.clientX, e.clientY) === canvas ? e : null); } finally { armedPrefab = was; }
+}
 function placeAt(e: { clientX: number; clientY: number }, prefab: string | null = armedPrefab): void {
   if (!level || !prefab) return;
   const armedBefore = armedPrefab;
@@ -1094,7 +1159,14 @@ function endXform(x: Xform, label: string, record = true, offer = true): void {
   snapMarker.visible = false;
   if (x.stretched) lastXform = null; else rememberXform(x.originals);
   if (record) history.push(label, x.before);
-  if (x.stretched) rebuildStretched(x.units); else for (const u of x.units) if (u.solid) u.solid.stretch = null;
+  if (x.stretched) {
+    dirty = true;
+    const ask = record && offer && !adjust.busy;
+    settleSoon(x.units, () => { rebuildStretched(x.units); markDirty(); refreshActions(); if (ask) adjustXform(x, label); });
+    refreshActions();
+    return;
+  }
+  for (const u of x.units) if (u.solid) u.solid.stretch = null;
   markDirty();
   placeGizmo();
   renderProps();
@@ -2144,7 +2216,7 @@ function editItems(): Items {
     { icon: "repeat", label: "Repeat Last Move", keys: "Shift+R", disabled: !lastXform || !selected.size, sub: [1, 5, 10, 20].map((n) => ({ label: `×${n}`, run: () => repeatLast(n), words: "repeat copy" })) },
     { icon: "mirror", label: "Mirror", disabled: !selected.size, sub: mirrorItems() }, need({ icon: "drop", label: "Drop to Ground", keys: "End", run: dropToGround }), need({ icon: "point", label: "Turn Around a Point…", run: startPivotPick, words: "pivot" }), "-",
     { icon: "group", label: "Group", keys: shownKey("group"), disabled: unitCount() < 2, run: () => void groupSelection() }, { icon: "ungroup", label: "Ungroup", keys: shownKey("ungroup"), disabled: !selectedGroups().length, run: () => ungroupSelection() },
-    { icon: "join", label: "Join into One Shape", disabled: unitCount() < 2 || ![...selected].some((i) => isBox(level!.objects[i]!.prefab)), run: joinShape, words: "merge combine blocks" }, { icon: "cut", label: "Split into Blocks", disabled: ![...selected].some((i) => view.solidAt(level!, i)), run: splitShape, words: "separate boxes shape" },
+    { icon: "join", label: "Join into One Shape", disabled: unitCount() < 2 || ![...selected].some((i) => isBox(level!.objects[i]!.prefab)), run: joinShape, words: "merge combine blocks" }, { icon: "cut", label: "Split into Blocks", disabled: ![...selected].some((i) => view.solidAt(level!, i)), run: splitShape, words: "separate boxes shape" }, { icon: "tool", label: "Rebuild Blocks", disabled: !view.solids.on || !view.solids.list.length, run: rebuildBlocks, words: "fix gaps holes shape" },
     need({ icon: "part", label: "Save to My Parts…", run: () => void saveAsPart() }), "-",
     need({ icon: "hide", label: "Hide", keys: "H", run: hideSelected }), need({ icon: "hide", label: "Hide Others", keys: "Shift+H", run: isolate }), need({ icon: "lock", label: "Lock", run: lockSelected }),
     { icon: "show", label: "Show All", keys: "Alt+H", disabled: !view.hidden.size, run: unhideAll },
@@ -2254,13 +2326,15 @@ function shelfCard(p: PaletteItem): HTMLElement {
     let ghost: HTMLDivElement | null = null;
     const move = (m: PointerEvent) => {
       if (!dragged && Math.hypot(m.clientX - sx, m.clientY - sy) < 6) return;
+      if (!dragged && armedPrefab) armPrefab(null);
+      previewDrop(p.key, m);
       dragged = true;
       if (!ghost) { ghost = document.createElement("div"); ghost.className = "dragghost"; ghost.textContent = p.label; document.body.append(ghost); }
       ghost.style.left = `${m.clientX}px`; ghost.style.top = `${m.clientY}px`;
     };
     const up = (u: PointerEvent) => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-      ghost?.remove();
+      ghost?.remove(); previewDrop(null, u);
       if (dragged && document.elementFromPoint(u.clientX, u.clientY) === canvas) p.drop(u);
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
@@ -2577,6 +2651,7 @@ function placeResult(spec: ToolSpec, r: Result): void {
 }
 /** Step back without a message or a redraw, right before doing the same thing again with other values. */
 function undoQuietly(): void {
+  dropSettling();
   const s = level && history.undo(level.objects);
   if (!s || !level) return;
   const keep = new Set(s.extra?.selection ?? []);
@@ -2877,7 +2952,9 @@ window.addEventListener("pointerup", (e) => {
   const items = contextActions();
   if (items.length) openMenu(e.clientX, e.clientY, items, { title: edit ? "Shape" : selected.size ? "Object" : "Level" });
 });
-canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+// Windows sends this when the button comes up, so it lands on whatever is under the mouse by then: our own
+// menu, or a panel at the end of a camera drag. The browser's menu is only useful in text boxes and on links.
+window.addEventListener("contextmenu", (e) => { if (!(e.target as HTMLElement | null)?.closest?.("input:not([type=checkbox]):not([type=color]), textarea, a[href]")) e.preventDefault(); }, true);
 
 // ---------- Build: ready-made kickers, quarters, hills (made of slabs, like by hand) ----------
 const GEN_NAMES: Record<GenKind, string> = { kicker: "Kicker", quarter: "Quarter Pipe", hill: "Hill" };
@@ -3693,7 +3770,7 @@ const hooks = {
   get level() { return level; },
   get selected() { return [...selected]; },
   select: (i: number[]) => setSelection(i),
-  write: () => (level ? writeLevel(level) : null),
+  settling: () => !!settling, write: () => (settle(), level ? writeLevel(level) : null),
   settings, setKeymap, setTool, gizmo, camera, rig, toScreen: (v: number[]) => toScreen(new THREE.Vector3(v[0], v[1], v[2])).toArray(),
   threePos: (i: number) => (level ? toThreePos(level.objects[i]!.position).toArray() : null),
   align, distribute, dropToGround, copySelection, paste: () => paste(), isolate, unhideAll, selectSimilar,
@@ -3710,7 +3787,7 @@ const hooks = {
   insert: (objs: LevelObject[]) => { if (level) { history.push("Add", level.objects); insertObjects(objs); markDirty(); } },
   terrainHeight,
   validate: () => (level ? validateLevel(level) : []),
-  trees: () => trees.count, tset, joinShape, splitShape, setSolidShapes, units: () => unitsOf(selected).map((u) => ({ n: u.idx.length, solid: !!u.solid, pose: u.solid && { center: fromThreePos(u.solid.pose().center), size: u.solid.pose().size.toArray(), rot: unityEuler(fromThreeQuat(u.solid.pose().q)) } })), solids: () => view.solids.list.length,
+  trees: () => trees.count, tset, rebuildBlocks, joinShape, splitShape, setSolidShapes, units: () => (settle(), unitsOf(selected)).map((u) => ({ n: u.idx.length, solid: !!u.solid, pose: u.solid && { center: fromThreePos(u.solid.pose().center), size: u.solid.pose().size.toArray(), rot: unityEuler(fromThreeQuat(u.solid.pose().q)) } })), solids: () => view.solids.list.length,
   enterEdit, exitEdit, mirrorSelection, subtractSelection, selectLinked, selectSameColor, setSelMode,
   adjust, addItems, editItems, viewItems, fileItems, appItems, helpItems, shapeItems, shapeSelectItems, buildItems, selectItems, contextActions, setRightTab, setViewMode, findCommand,
   tool: () => ({ id: toolPanel.current?.id ?? null, values: { ...toolPanel.values }, objects: toolPanel.preview }),

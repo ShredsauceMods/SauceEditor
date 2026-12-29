@@ -40,7 +40,7 @@ function commitAndCheck(name: string, m: EditMesh) {
         const l = p.clone().sub(bx.center).applyQuaternion(bx.q.clone().invert());
         const h = [bx.size.x / 2, bx.size.y / 2, bx.size.z / 2], v = [l.x, l.y, l.z];
         const k0 = v.findIndex((c, k) => Math.abs(Math.abs(c) - h[k]!) < 1e-4);
-        if (k0 < 0) return false;
+        if (k0 < 0 || Math.abs(V(0, 0, 0).setComponent(k0, 1).applyQuaternion(bx.q).dot(F.n)) < 1 - 1e-5) return false; // (an edge that only crosses here isn't a doubled face)
         // strictly inside the face (points on the seam between two neighbouring pieces don't count)
         return v.every((c, k) => k === k0 || Math.abs(c) < h[k]! - 1e-3);
       });
@@ -234,5 +234,25 @@ describe("twisted faces", () => {
     for (const v of m.verts) expect(Math.min(...back.verts.map((w) => w.distanceTo(v.clone().applyQuaternion(T).add(at))))).toBeLessThan(0.01);
     // one block missing: no longer that shape
     expect(buildEditMesh(srcs.slice(1), () => style, memory).cells.length).toBeGreaterThan(1);
+  });
+});
+
+describe("no slits", () => {
+  it("nowhere can you look into a shape: every spot 2 cm or more from an edge has a block right under it", () => {
+    const m = boxMesh(0, 0, 0, 10, 4, 8), low = m.verts.map((_, i) => i).filter((i) => m.verts[i]!.x === 0 && m.verts[i]!.y === 4);
+    m.verts[low[0]!]!.y -= 1.5; m.verts[low[0]!]!.x += 1; m.verts[low[1]!]!.y -= 2.2; m.markDirty(low); m.rebuild();
+    const boxes = commitMesh(m, [0], { eps, groundAt: () => 0, statics: [], localBox: () => null, limit: 400 }).add.map((a) => a.box);
+    let open = 0, n = 0;
+    for (const f of m.faces) {
+      if (f.n.y < -0.9) continue;
+      const P = f.idx.map((i) => m.verts[i]!), u = P[1]!.clone().sub(P[0]!).normalize(), w = f.n.clone().cross(u), U = P.map((p) => p.dot(u)), W = P.map((p) => p.dot(w));
+      for (let a = Math.min(...U); a < Math.max(...U); a += 0.0413) for (let b = Math.min(...W); b < Math.max(...W); b += 0.0413) {
+        const p = f.n.clone().multiplyScalar(f.d).addScaledVector(u, a).addScaledVector(w, b), inside = P.every((q, k) => { const e = P[(k + 1) % P.length]!.clone().sub(q).normalize(); return f.n.clone().cross(e).dot(p.clone().sub(q)) > 0.02; });
+        if (!inside) continue;
+        n++; if (![0.003, 0.008, 0.014, 0.02].some((d) => { const q = p.clone().addScaledVector(f.n, -d); return boxes.some((x) => inBox(x, q, 0)); })) open++;
+      }
+    }
+    expect(n).toBeGreaterThan(20000);
+    expect(open / n).toBeLessThan(0.0005);
   });
 });

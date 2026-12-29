@@ -28,7 +28,7 @@ const inside = (R: Float64Array, x: number, y: number, z: number, s: number) => 
 
 export function fitBoxes(cells: FitCell[], o: FitOpts): { box: BoxOut; style: number }[] {
   const T0 = performance.now();
-  const eps = o.eps, poke = o.poke ?? eps * 0.5, gap = o.gap ?? eps, edgeIn = o.edge ?? eps * 0.5, minT = o.minT ?? 0.02;
+  const eps = o.eps, poke = o.poke ?? eps * 0.9, gap = o.gap ?? eps * 0.2, edgeIn = o.edge ?? gap * 0.6, minT = o.minT ?? 0.02;
   let sd = o.seed ?? 1; const rnd = () => ((sd = (sd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
   const all = new THREE.Box3(); cells.forEach((c) => c.solve && c.pts.forEach((p) => all.expandByPoint(p)));
   const diag = all.getSize(new THREE.Vector3()).length() * 1.1;
@@ -220,9 +220,9 @@ export function fitBoxes(cells: FitCell[], o: FitOpts): { box: BoxOut; style: nu
       for (const pc of pcs) { let rest = pc; for (const h of hp) { const o1 = clip2(rest, -h[0]!, -h[1]!, -h[2]!); if (o1.length > 2) nx.push(o1); rest = clip2(rest, h[0]!, h[1]!, h[2]!); if (rest.length < 3) break; } } pcs = nx;
     }
     for (const pc of pcs) {
-      let cx = 0, cy = 0, A = 0; for (let k = 0; k < pc.length; k++) { const a = pc[k]!, b = pc[(k + 1) % pc.length]!, w = a[0]! * b[1]! - a[1]! * b[0]!; A += w; cx += (a[0]! + b[0]!) * w; cy += (a[1]! + b[1]!) * w; } if (Math.abs(A) < 1e-5) continue; cx /= 3 * A; cy /= 3 * A;
+      let cx = 0, cy = 0, A = 0; for (let k = 0; k < pc.length; k++) { const a = pc[k]!, b = pc[(k + 1) % pc.length]!, w = a[0]! * b[1]! - a[1]! * b[0]!; A += w; cx += (a[0]! + b[0]!) * w; cy += (a[1]! + b[1]!) * w; } if (Math.abs(A) < 1e-6) continue; cx /= 3 * A; cy /= 3 * A;
       let r = Infinity; for (const hp of rects) { let d = -Infinity; for (const h of hp) d = Math.max(d, h[0]! * cx + h[1]! * cy - h[2]!); r = Math.min(r, d); }
-      if (r < 0.006) continue;
+      if (r < 0.0005) continue;
       const p = f.n.clone().multiplyScalar(f.d).addScaledVector(X, cx).addScaledVector(Y, cy); if (visible(p.x, p.y, p.z, f.n, f.cell)) out.push(p);
     }
     return out;
@@ -300,7 +300,7 @@ export function fitBoxes(cells: FitCell[], o: FitOpts): { box: BoxOut; style: nu
     }
     if (good > 0.01) { const { lo, hi } = at(good), c = redo(b, lo, hi); apply(b, -1); apply(c, 1); best[bi] = c; }
   }
-  Object.assign(stats, { pool: pool.length, N, tPool, greedy, it, rounds, dead: dead.reduce((a, b) => a + b, 0), deadAt: [...dead].flatMap((d, i) => (d ? [[P[i * 3]!, P[i * 3 + 1]!, P[i * 3 + 2]!, FI[i]!]] : [])) });
+  Object.assign(stats, { left: live.reduce((n, i) => n + holesIn(faces[i]!, best).length, 0), pool: pool.length, N, tPool, greedy, it, rounds, dead: dead.reduce((a, b) => a + b, 0), deadAt: [...dead].flatMap((d, i) => (d ? [[P[i * 3]!, P[i * 3 + 1]!, P[i * 3 + 2]!, FI[i]!]] : [])) });
   return best.map((b) => {
     const s = new THREE.Vector3(b.hi[0]! - b.lo[0]!, b.hi[1]! - b.lo[1]!, b.hi[2]! - b.lo[2]!), m = [0, 1, 2].map((k) => (b.lo[k]! + b.hi[k]!) / 2);
     const X = new THREE.Vector3(b.ax[0], b.ax[1], b.ax[2]), Y = new THREE.Vector3(b.ax[3], b.ax[4], b.ax[5]), Z = new THREE.Vector3(b.ax[6], b.ax[7], b.ax[8]);
@@ -311,12 +311,12 @@ export function fitBoxes(cells: FitCell[], o: FitOpts): { box: BoxOut; style: nu
  * Two boxes never show a face in exactly the same place (that flickers or shows dark stripes in the
  * game): the smaller one goes a little deeper. `fixed` boxes are blocks already in the level.
  */
-export function sinkOverlaps(boxes: BoxOut[], fixed: BoxOut[] = []): void {
-  interface Side { b: BoxOut; k: number; n: V; d: number; A: number; fix: boolean; level: number }
+export function sinkOverlaps(boxes: BoxOut[], fixed: BoxOut[] = [], pass = 0): void {
+  interface Side { b: BoxOut; k: number; n: V; d: number; A: number; fix: boolean; sink: number }
   const sides: Side[] = [];
   for (const [list, fix] of [[fixed, true], [boxes, false]] as const) for (const b of list) for (let k = 0; k < 3; k++) for (const s of [1, -1]) {
     const n = new THREE.Vector3().setComponent(k, s).applyQuaternion(b.q);
-    sides.push({ b, k, n, d: n.dot(b.center) + b.size.getComponent(k) / 2, A: b.size.getComponent((k + 1) % 3) * b.size.getComponent((k + 2) % 3), fix, level: 0 });
+    sides.push({ b, k, n, d: n.dot(b.center) + b.size.getComponent(k) / 2, A: b.size.getComponent((k + 1) % 3) * b.size.getComponent((k + 2) % 3), fix, sink: 0 });
   }
   sides.sort((x, y) => Number(y.fix) - Number(x.fix) || y.A - x.A);
   const quad = (s: Side) => { const { t1, t2 } = planeBasis(s.n), a = new THREE.Vector3().setComponent((s.k + 1) % 3, 1).applyQuaternion(s.b.q), c = new THREE.Vector3().setComponent((s.k + 2) % 3, 1).applyQuaternion(s.b.q), ha = s.b.size.getComponent((s.k + 1) % 3) / 2, hc = s.b.size.getComponent((s.k + 2) % 3) / 2; return { t1, t2, p: [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => s.b.center.clone().addScaledVector(a, i! * ha).addScaledVector(c, j! * hc)) }; };
@@ -324,26 +324,51 @@ export function sinkOverlaps(boxes: BoxOut[], fixed: BoxOut[] = []): void {
   const quads = sides.map(quad);
   sides.forEach((s, i) => {
     if (s.fix) return;
-    const used = new Set<number>();
-    for (let j = 0; j < i; j++) { const o = sides[j]!; if (o.b === s.b || Math.abs(o.d - s.d) > 0.003 || o.n.dot(s.n) < 1 - 2e-6) continue; const q = quads[i]!; if (quadsOverlap(flat(q.p, q.t1, q.t2), flat(quads[j]!.p, q.t1, q.t2))) used.add(o.level); }
-    while (used.has(s.level)) s.level++;
+    const q = quads[i]!, mine = turnLeft(flat(q.p, q.t1, q.t2)), over: { o: Side; p: number[][]; rel: number }[] = [];
+    for (let j = 0; j < i; j++) { const o = sides[j]!; if (o.b === s.b || o.n.dot(s.n) < 1 - 2e-5) continue;
+      const p = turnLeft(flat(quads[j]!.p, q.t1, q.t2)), both = cross(mine, p); if (areaOf(both) <= 1e-5) continue;
+      // faces that are a hair from parallel: how high the other one is in the middle of where they overlap
+      const [x, y] = [0, 1].map((k) => both.reduce((t, v) => t + v[k]!, 0) / both.length) as [number, number], c = s.n.clone().multiplyScalar(s.d).addScaledVector(q.t1, x).addScaledVector(q.t2, y), rel = o.d - o.n.dot(c);
+      if (Math.abs(rel) < 0.08) over.push({ o, p, rel });
+    }
+    if (!over.length) return;
+    // go down until it's nowhere seen at the same depth as another face (what lies under a third one doesn't matter)
+    let best = 0, least = Infinity;
+    for (let k = 0; k < 12; k++) {
+      const at = -k * SINK; let seen = 0;
+      for (const { o, p, rel } of over) {
+        if (Math.abs(rel - o.sink - at) >= SINK * 0.8) continue;
+        let left = [cross(mine, p)];
+        for (const h of over) if (h.o !== o && h.rel - h.o.sink > at + SINK * 0.8) left = left.flatMap((x) => cutAway(x, h.p));
+        for (const x of left) seen += areaOf(x);
+      }
+      if (seen < least - 1e-9) { least = seen; best = k; }
+      if (seen < 1e-5) break;
+    }
+    s.sink = best * SINK;
   });
   for (const s of sides) {
-    if (!s.level) continue;
-    const size = s.b.size.getComponent(s.k), d = Math.min(size * 0.4, s.level * SINK);
-    s.b.size.setComponent(s.k, size - d); s.b.center.addScaledVector(s.n, -d / 2);
+    if (!s.sink) continue;
+    // a very thin block moves down as a whole, or there'd be nothing left of it
+    const size = s.b.size.getComponent(s.k), cut = Math.min(size * 0.4, s.sink);
+    s.b.size.setComponent(s.k, size - cut); s.b.center.addScaledVector(s.n, cut / 2 - s.sink);
   }
+  // moving a thin block may have put another of its sides in line with something: look again
+  if (pass < 2 && sides.some((s) => s.sink)) sinkOverlaps(boxes, fixed, pass + 1);
 }
-/** How much deeper an overlapping face goes (4 mm: too small to see, enough not to flicker). */
-const SINK = 0.004;
-export const stats = { pool: 0, N: 0, tPool: 0, greedy: 0, it: 0, rounds: 0, dead: 0, deadAt: [] as number[][] };
+/** How much deeper an overlapping face goes (2.5 mm: too small to see, enough not to flicker). */
+const SINK = 0.0025;
+export const stats = { left: 0, pool: 0, N: 0, tPool: 0, greedy: 0, it: 0, rounds: 0, dead: 0, deadAt: [] as number[][] };
 function clip2(p: number[][], a: number, b: number, c: number): number[][] { const out: number[][] = []; for (let i = 0; i < p.length; i++) { const u = p[i]!, v = p[(i + 1) % p.length]!, s = a * u[0]! + b * u[1]! - c, t = a * v[0]! + b * v[1]! - c; if (s <= 0) out.push(u); if ((s < 0 && t > 0) || (s > 0 && t < 0)) { const k = s / (s - t); out.push([u[0]! + (v[0]! - u[0]!) * k, u[1]! + (v[1]! - u[1]!) * k]); } } return out; }
 function insetPoly(p: number[][], w: number): number[][] { let out = p; for (let i = 0; i < p.length && out.length > 2; i++) { const a = p[i]!, b = p[(i + 1) % p.length]!, l = Math.hypot(b[0]! - a[0]!, b[1]! - a[1]!), nx = (b[1]! - a[1]!) / l, ny = -(b[0]! - a[0]!) / l; out = clip2(out, nx, ny, nx * a[0]! + ny * a[1]! - w); } return out; }
 const dist = (a: number[], b: number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
-function quadsOverlap(a: number[][], b: number[][]): boolean {
-  for (const q of [a, b]) for (let k = 0; k < 2; k++) { const e = [q[k + 1]![0]! - q[k]![0]!, q[k + 1]![1]! - q[k]![1]!], l = Math.hypot(e[0]!, e[1]!) || 1, x = e[0]! / l, y = e[1]! / l; const A = a.map((p) => p[0]! * x + p[1]! * y), B = b.map((p) => p[0]! * x + p[1]! * y); if (Math.min(...A) > Math.max(...B) - 2e-3 || Math.min(...B) > Math.max(...A) - 2e-3) return false; }
-  return true;
-}
+const areaOf = (p: number[][]): number => { let A = 0; for (let k = 0; k < p.length; k++) { const a = p[k]!, b = p[(k + 1) % p.length]!; A += a[0]! * b[1]! - a[1]! * b[0]!; } return Math.abs(A) / 2; };
+const turnLeft = (p: number[][]): number[][] => { let A = 0; for (let k = 0; k < p.length; k++) { const a = p[k]!, b = p[(k + 1) % p.length]!; A += a[0]! * b[1]! - a[1]! * b[0]!; } return A < 0 ? p.slice().reverse() : p; };
+const sideOf = (p: number[][], k: number): [number, number, number] => { const a = p[k]!, b = p[(k + 1) % p.length]!, l = Math.hypot(b[0]! - a[0]!, b[1]! - a[1]!) || 1, nx = (b[1]! - a[1]!) / l, ny = -(b[0]! - a[0]!) / l; return [nx, ny, nx * a[0]! + ny * a[1]!]; };
+/** Where two convex outlines overlap. */
+function cross(a: number[][], b: number[][]): number[][] { let out = a; for (let k = 0; k < b.length && out.length > 2; k++) out = clip2(out, ...sideOf(b, k)); return out.length > 2 ? out : []; }
+/** What's left of one after taking the other away. */
+function cutAway(a: number[][], b: number[][]): number[][][] { const out: number[][][] = []; let rest = a; for (let k = 0; k < b.length && rest.length > 2; k++) { const [x, y, c] = sideOf(b, k), off = clip2(rest, -x, -y, -c); if (off.length > 2) out.push(off); rest = clip2(rest, x, y, c); } return out; }
 interface Notch { pts: number[]; axes: number[]; edges: number[]; full: Float64Array; /** offsets in `full` of the planes with solid behind them */ solid: number[] }
 /** The empty space of a twisted face, shrunk by `poke` on the solid's side. */
 function notchOf(pts: V[], c: FitCell, poke: number): Notch {
