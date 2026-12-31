@@ -350,6 +350,7 @@ export class EditMesh {
    * bevelled (flat or inward-facing corners).
    */
   bevel(key: string, width: number, segments: number): boolean {
+    this.bevelled = segments;
     const e = this.edge(key);
     if (!e || e.faces.length !== 2) return false;
     const f1 = this.faces[e.faces[0]!]!, f2 = this.faces[e.faces[1]!]!;
@@ -361,7 +362,8 @@ export class EditMesh {
       return t.dot(c.clone().sub(A)) < 0 ? t.negate() : t;
     };
     const t1 = inward(f1), t2 = inward(f2);
-    // Convex edge only: each face's inward direction points away from the other face.
+    // Inside corner: fill it with a rounded strip instead of cutting a round one off.
+    if (t1.dot(f2.n) > 1e-6 && t2.dot(f1.n) > 1e-6) return this.fillCorner(e.a, e.b, f1, f2, t1, t2, width, segments);
     if (t1.dot(f2.n) > -1e-6 || t2.dot(f1.n) > -1e-6) return false;
     const cells = this.cellsWith([e.a, e.b]);
     if (!cells.length) return false;
@@ -398,6 +400,60 @@ export class EditMesh {
       this.cells = keep;
       return cur;
     }).filter((c): c is Cell => !!c);
+    return true;
+  }
+
+  /** How many segments the last bevel really got (a twisted inside corner can only take so many). */
+  bevelled = 1;
+
+  /** Round an inside corner: cut both faces where the round starts, then lay wedges over the crease. */
+  private fillCorner(ia: number, ib: number, f1: MFace, f2: MFace, t1: V, t2: V, width: number, segments: number): boolean {
+    const ends = [ia, ib].map((i) => this.verts[i]!.clone());
+    // how each end moves for one metre away from the crease: along the edge that is already there
+    const sideways = (f: MFace, t: V) => [ia, ib].map((i, k) => {
+      const l = this.cells[f.cell]!.loops?.find((l) => f.idx.every((x) => l.includes(x))) ?? f.idx; // a twisted face: its outline, not its fold
+      const at = l.indexOf(i), n = l.length, o = [ia, ib][1 - k]!, w = [l[(at + 1) % n]!, l[(at + n - 1) % n]!].find((x) => x !== o);
+      const d = this.verts[w ?? i]!.clone().sub(ends[k]!), run = d.dot(t);
+      return run > 1e-4 ? { s: d.multiplyScalar(1 / run), run } : null;
+    });
+    const S1 = sideways(f1, t1), S2 = sideways(f2, t2), all = [...S1, ...S2];
+    if (all.some((x) => !x)) return false;
+    const before = this.snapshot();
+    const room = Math.min(...all.map((x) => x!.run)), w = Math.min(width, room), n1 = f1.n.clone(), n2 = f2.n.clone();
+    const src = this.cells[f1.cell]!.src, style = this.cells[f1.cell]!.style, at = (k: number, a: number, b: number) => ends[k]!.clone().addScaledVector(S1[k]!.s, a).addScaledVector(S2[k]!.s, b);
+    // the round, as amounts along the two faces
+    const cos = t1.dot(t2), half = Math.acos(THREE.MathUtils.clamp(cos, -1, 1)) / 2, C = t1.clone().add(t2).normalize().multiplyScalar(w / Math.cos(half));
+    const r1 = t1.clone().multiplyScalar(w).sub(C), r2 = t2.clone().multiplyScalar(w).sub(C), ang = r1.angleTo(r2), axis = new THREE.Vector3().crossVectors(r1, r2).normalize(), n = Math.max(1, segments);
+    const arc = Array.from({ length: n + 1 }, (_, k) => {
+      if (k === 0) return [w, 0]; if (k === n) return [0, w];
+      const p = C.clone().add(r1.clone().applyAxisAngle(axis, (ang * k) / n)), x = p.dot(t1), y = p.dot(t2), q = 1 - cos * cos;
+      return [(x - cos * y) / q, (y - cos * x) / q];
+    }) as [number, number][];
+    for (const [nn, S, first] of [[n1, S1, true], [n2, S2, false]] as const) {
+      if (S.every((x) => x!.run - w < 1e-3)) continue; // starts right at the face's far edge
+      const p = first ? at(0, w, 0) : at(0, 0, w), q = first ? at(1, w, 0) : at(1, 0, w), pn = q.clone().sub(p).cross(nn).normalize();
+      const f = this.faces.find((f) => f.n.dot(nn) > 1 - 1e-6 && ends.every((e) => f.idx.some((i) => this.verts[i]!.distanceTo(e) < 1e-3)));
+      if (!f) return false;
+      this.cut(pn, pn.dot(p), f.cell); this.rebuild();
+    }
+    for (let k = 0; k < n; k++) {
+      const v = [0, 1].flatMap((e) => [ends[e]!, at(e, ...arc[k]!), at(e, ...arc[k + 1]!)]).map((p) => this.addVertex(p)), mid = polyCentroid(this.verts, v);
+      this.cells[this.addCell(v, src, style)]!.loops = [[0, 1, 2], [3, 5, 4], [0, 3, 4, 1], [1, 4, 5, 2], [2, 5, 3, 0]].map((l) => {
+        const q = l.map((i) => v[i]!), c = polyCentroid(this.verts, q), N = new THREE.Vector3();
+        q.forEach((i, j) => N.add(this.verts[i]!.clone().sub(c).cross(this.verts[q[(j + 1) % q.length]!]!.clone().sub(c))));
+        return N.dot(c.sub(mid)) < 0 ? q.reverse() : q;
+      });
+    }
+    // On twisted faces very thin wedges stop fitting together: then use fewer.
+    if (n > 1) {
+      this.rebuild();
+      const on = (i: number) => ends.some((e) => this.verts[i]!.distanceTo(e) < 1e-3);
+      if (this.edges.some((e) => on(e.a) && on(e.b))) {
+        this.restore(before);
+        const e = this.edges.find((e) => on(e.a) && on(e.b));
+        return !!e && this.bevel(e.key, width, n - 1);
+      }
+    }
     return true;
   }
 

@@ -655,13 +655,13 @@ export class EditSession {
       let w = typed ?? Math.max(0, (mouse.distanceTo(c) - m.startMouse.distanceTo(c)) * per);
       if (typed === null && snap) w = stepSnap(w, step / 4);
       w = Math.max(0.01, w);
-      const seg = m.extra!.segments as number;
-      let ok = 0;
+      let seg = m.extra!.segments as number, ok = 0;
       for (const [a, b] of m.extra!.edges as [V, V][]) {
         const e = M.edges.find((x) => [x.a, x.b].every((i) => M.verts[i]!.distanceTo(a) < 1e-3 || M.verts[i]!.distanceTo(b) < 1e-3));
-        if (e && M.bevel(e.key, w, seg)) { ok++; M.rebuild(); }
+        if (e && M.bevel(e.key, w, seg)) { ok++; seg = Math.min(seg, M.bevelled); M.rebuild(); }
       }
-      label = ok ? `Bevel ${fmt(w)} · ${seg} segment${seg > 1 ? "s" : ""} (wheel or +/-)` : "These edges can't be bevelled (only outside corners can)";
+      m.extra!.segments = seg;
+      label = ok ? `Bevel ${fmt(w)} · ${seg} segment${seg > 1 ? "s" : ""} (wheel or +/-)` : "These edges can't be bevelled";
       m.extra!.ok = ok; m.extra!.w = w;
     } else if (m.kind === "slide") {
       const per = this.worldPerPixel(m.pivot);

@@ -33,18 +33,24 @@ export function fitBoxes(cells: FitCell[], o: FitOpts): { box: BoxOut; style: nu
   const all = new THREE.Box3(); cells.forEach((c) => c.solve && c.pts.forEach((p) => all.expandByPoint(p)));
   const diag = all.getSize(new THREE.Vector3()).length() * 1.1;
   // the ground: one flat plane where the slope is flat, else looked up point by point
-  let G: Float64Array | null = null, groundPts = !!o.groundAt;
+  let G: Float64Array | null = null, below: Float64Array | null = null; const groundPts = !!o.groundAt;
   if (o.groundAt) {
-    const a = o.groundAt(all.min.x, all.min.z), b = o.groundAt(all.max.x, all.min.z), c = o.groundAt(all.min.x, all.max.z);
+    // blocks may hide under a flat plane that is below the snow everywhere around the shape
+    const x0 = all.min.x - 0.5, x1 = all.max.x + 0.5, z0 = all.min.z - 0.5, z1 = all.max.z + 0.5, m = Math.min(40, Math.max(8, Math.ceil(Math.max(x1 - x0, z1 - z0) / 0.5)));
+    const a = o.groundAt(x0, z0), b = o.groundAt(x1, z0), c = o.groundAt(x0, z1);
     if (a != null && b != null && c != null) {
-      const wx = Math.max(1e-6, all.max.x - all.min.x), wz = Math.max(1e-6, all.max.z - all.min.z), gx = (b - a) / wx, gz = (c - a) / wz;
-      let flat = true; for (let i = 0; i <= 8 && flat; i++) for (let j = 0; j <= 8; j++) { const x = all.min.x + (wx * i) / 8, z = all.min.z + (wz * j) / 8, h = o.groundAt(x, z); if (h == null || Math.abs(h - (a + gx * (x - all.min.x) + gz * (z - all.min.z))) > 0.01) { flat = false; break; } }
-      if (flat) { const l = Math.hypot(gx, 1, gz); G = new Float64Array([-gx / l, 1 / l, -gz / l, (a - gx * all.min.x - gz * all.min.z) / l]); groundPts = false; }
+      const gx = (b - a) / (x1 - x0), gz = (c - a) / (z1 - z0); let lo = 0, hi = 0, whole = true;
+      for (let i = 0; i <= m && whole; i++) for (let j = 0; j <= m; j++) { const x = x0 + ((x1 - x0) * i) / m, z = z0 + ((z1 - z0) * j) / m, h = o.groundAt(x, z); if (h == null) { whole = false; break; } const e = h - (a + gx * (x - x0) + gz * (z - z0)); lo = Math.min(lo, e); hi = Math.max(hi, e); }
+      if (whole) {
+        const flat = hi - lo <= 0.01, l = Math.hypot(gx, 1, gz), d = (a - gx * x0 - gz * z0) / l;
+        if (flat) G = new Float64Array([-gx / l, 1 / l, -gz / l, d]);
+        below = new Float64Array([-gx / l, 1 / l, -gz / l, flat ? d + 0.002 : d + (lo * 1.15 - 0.01) / l, 1, 0, 0, x1, -1, 0, 0, -x0, 0, 0, 1, z1, 0, 0, -1, -z0]);
+      }
     }
   }
   const under = (x: number, y: number, z: number, s: number) => { if (G) return G[0]! * x + G[1]! * y + G[2]! * z <= G[3]! + s; if (!groundPts) return false; const g = o.groundAt!(x, z); return g != null && y <= g + s; };
   const regs: Float64Array[] = cells.map((c) => new Float64Array(grown(c, poke))).concat(o.statics.map((b) => new Float64Array(planesOf(b, 1e-3))));
-  if (G) regs.push(new Float64Array([G[0]!, G[1]!, G[2]!, G[3]! + 0.002]));
+  if (below) regs.push(below);
   const exact = cells.map((c) => new Float64Array(c.hull.flatMap((f) => [f.n.x, f.n.y, f.n.z, f.d]))).concat(o.statics.map((b) => new Float64Array(planesOf(b, 0))));
 
   // notches: places inside a cell's hull that must stay empty (shrunk by how far a box may poke out)
@@ -54,7 +60,7 @@ export function fitBoxes(cells: FitCell[], o: FitOpts): { box: BoxOut; style: nu
   const MAX = 9000; const P = new Float64Array(MAX * 3), W = new Float64Array(MAX), FI = new Int32Array(MAX); let N = 0; // FI -1: "inside a box" dot
   const faces: Face[] = []; const edgeDots: number[] = [];
   let area = 0; const cand: { c: number; f: HFace; poly: V[] }[] = [];
-  cells.forEach((c, ci) => { if (c.solve) for (const f of c.faces) { const poly = f.idx.map((i) => c.pts[i]!); for (let k = 1; k + 1 < poly.length; k++) area += poly[k]!.clone().sub(poly[0]!).cross(poly[k + 1]!.clone().sub(poly[0]!)).dot(f.n) / 2; cand.push({ c: ci, f, poly }); } });
+  cells.forEach((c, ci) => { if (c.solve) for (const f of c.faces) { const poly = noSpecks(f.idx.map((i) => c.pts[i]!)); if (poly.length < 3) continue; for (let k = 1; k + 1 < poly.length; k++) area += poly[k]!.clone().sub(poly[0]!).cross(poly[k + 1]!.clone().sub(poly[0]!)).dot(f.n) / 2; cand.push({ c: ci, f, poly }); } });
   const visible = (x: number, y: number, z: number, n: V, self: number, h = 0.004) => { x += n.x * h; y += n.y * h; z += n.z * h; if (under(x, y, z, 0.01)) return false; for (let r = 0; r < exact.length; r++) if (r !== self && inside(exact[r]!, x, y, z, 1e-5) && !inNotch(x, y, z)) return false; return true; };
   const spacing = Math.max(0.08, Math.sqrt(area / 1500));
   const put = (p: V, fi: number, w: number) => { if (N >= MAX) return; P[N * 3] = p.x; P[N * 3 + 1] = p.y; P[N * 3 + 2] = p.z; W[N] = w; FI[N] = fi; (fi < 0 ? edgeDots : faces[fi]!.dots).push(N++); };
@@ -84,7 +90,7 @@ export function fitBoxes(cells: FitCell[], o: FitOpts): { box: BoxOut; style: nu
   if (!N) return [];
   const words = (N >> 5) + 24, CAP = Math.min(MAX, words * 32);
   // points just outside the surface that no box may contain (dents, valleys, the ground line)
-  const useForb = regs.length > 1 || groundPts; let forb = new Float64Array(0);
+  const useForb = regs.length > 1; let forb = new Float64Array(0);
   if (useForb) { const F: number[] = []; for (let i = 0; i < N; i++) { if (FI[i]! < 0) continue; const n = faces[FI[i]!]!.n, g = poke + 0.012, x = P[i * 3]! + n.x * g, y = P[i * 3 + 1]! + n.y * g, z = P[i * 3 + 2]! + n.z * g; if (!under(x, y, z, 0.002) && !regs.some((R) => inside(R, x, y, z, 0))) F.push(x, y, z); } forb = new Float64Array(F); }
 
   /** Does the box stay out of every notch? (separating axes) */
@@ -111,7 +117,7 @@ export function fitBoxes(cells: FitCell[], o: FitOpts): { box: BoxOut; style: nu
     for (let k = 0; k < 8; k++) { const a = k & 1 ? hi[2]! : lo[2]!, b = k & 2 ? hi[1]! : lo[1]!, c = k & 4 ? hi[0]! : lo[0]!; C[k * 3] = ax[0]! * c + ax[3]! * b + ax[6]! * a; C[k * 3 + 1] = ax[1]! * c + ax[4]! * b + ax[7]! * a; C[k * 3 + 2] = ax[2]! * c + ax[5]! * b + ax[8]! * a; }
     if (!useForb) { const R = regs[0]!; for (let k = 0; k < 24; k += 3) if (!inside(R, C[k]!, C[k + 1]!, C[k + 2]!, 0)) return false; return clear(ax, lo, hi); }
     let whole = false; cnt.fill(0);
-    for (let k = 0; k < 24; k += 3) { const x = C[k]!, y = C[k + 1]!, z = C[k + 2]!; let m = false; for (let r = 0; r < nR; r++) if (inside(regs[r]!, x, y, z, 0)) { m = true; if (++cnt[r]! === 8) whole = true; } if (!m && !(groundPts && under(x, y, z, -0.01))) return false; }
+    for (let k = 0; k < 24; k += 3) { const x = C[k]!, y = C[k + 1]!, z = C[k + 2]!; let m = false; for (let r = 0; r < nR; r++) if (inside(regs[r]!, x, y, z, 0)) { m = true; if (++cnt[r]! === 8) whole = true; } if (!m) return false; }
     // completely inside one part: only that part's own notches matter
     if (whole) { if (!notches.length) return true; for (let r = 0; r < nR; r++) if (cnt[r] === 8 && clear(ax, lo, hi, r)) return true; }
     if (notches.length && !clear(ax, lo, hi)) return false;
@@ -130,10 +136,7 @@ export function fitBoxes(cells: FitCell[], o: FitOpts): { box: BoxOut; style: nu
         let nx = at; for (let r = 0; r < nR; r++) if (iv0[r]! <= at + tl && iv1[r]! > nx) nx = iv1[r]!;
         if (nx >= 1 - tl) break;
         if (nx > at + 1e-9) { at = nx; continue; }
-        if (!groundPts) return false;
-        let nxt = 1; for (let r = 0; r < nR; r++) if (iv1[r]! > iv0[r]! && iv0[r]! > at && iv0[r]! < nxt) nxt = iv0[r]!;
-        const L = (nxt - at) * Math.hypot(dx, dy, dz), k = Math.min(12, Math.ceil(L / 0.4) + 1); for (let q = 0; q <= k; q++) { const t = at + ((nxt - at) * q) / k; if (!under(x + dx * t, y + dy * t, z + dz * t, poke)) return false; }
-        at = nxt; if (at >= 1 - tl) break;
+        return false;
       }
     }
     return true;
@@ -219,11 +222,22 @@ export function fitBoxes(cells: FitCell[], o: FitOpts): { box: BoxOut; style: nu
       rects.push(hp); const nx: number[][][] = [];
       for (const pc of pcs) { let rest = pc; for (const h of hp) { const o1 = clip2(rest, -h[0]!, -h[1]!, -h[2]!); if (o1.length > 2) nx.push(o1); rest = clip2(rest, h[0]!, h[1]!, h[2]!); if (rest.length < 3) break; } } pcs = nx;
     }
+    // only the part above the snow counts
+    if (G) { const at = f.n.clone().multiplyScalar(f.d), gx = G[0]! * X.x + G[1]! * X.y + G[2]! * X.z, gy = G[0]! * Y.x + G[1]! * Y.y + G[2]! * Y.z, gd = G[3]! + 0.012 - (G[0]! * at.x + G[1]! * at.y + G[2]! * at.z); if (Math.hypot(gx, gy) > 1e-6) pcs = pcs.map((pc) => clip2(pc, -gx, -gy, -gd)).filter((pc) => pc.length > 2); }
+    const open = (cx: number, cy: number): V | null => {
+      let r = Infinity; for (const hp of rects) { let d = -Infinity; for (const h of hp) d = Math.max(d, h[0]! * cx + h[1]! * cy - h[2]!); r = Math.min(r, d); }
+      if (r < 0.0005) return null;
+      const p = f.n.clone().multiplyScalar(f.d).addScaledVector(X, cx).addScaledVector(Y, cy); return visible(p.x, p.y, p.z, f.n, f.cell) ? p : null;
+    };
     for (const pc of pcs) {
       let cx = 0, cy = 0, A = 0; for (let k = 0; k < pc.length; k++) { const a = pc[k]!, b = pc[(k + 1) % pc.length]!, w = a[0]! * b[1]! - a[1]! * b[0]!; A += w; cx += (a[0]! + b[0]!) * w; cy += (a[1]! + b[1]!) * w; } if (Math.abs(A) < 1e-6) continue; cx /= 3 * A; cy /= 3 * A;
-      let r = Infinity; for (const hp of rects) { let d = -Infinity; for (const h of hp) d = Math.max(d, h[0]! * cx + h[1]! * cy - h[2]!); r = Math.min(r, d); }
-      if (r < 0.0005) continue;
-      const p = f.n.clone().multiplyScalar(f.d).addScaledVector(X, cx).addScaledVector(Y, cy); if (visible(p.x, p.y, p.z, f.n, f.cell)) out.push(p);
+      let p = open(cx, cy);
+      // its middle can be hidden (by the snow or another part) while the rest is in plain view
+      if (!p && Math.abs(A) > 0.002) for (let k = 1; k + 1 < pc.length && !p; k++) {
+        const o = pc[0]!, a = pc[k]!, b = pc[k + 1]!, m = Math.min(12, Math.max(2, Math.ceil(Math.max(dist([...o, 0], [...a, 0]), dist([...a, 0], [...b, 0]), dist([...b, 0], [...o, 0])) / 0.12)));
+        for (let i = 0; i < m && !p; i++) for (let j = 0; i + j < m && !p; j++) { const u = (i + 1 / 3) / m, v = (j + 1 / 3) / m; p = open(o[0]! * (1 - u - v) + a[0]! * u + b[0]! * v, o[1]! * (1 - u - v) + a[1]! * u + b[1]! * v); }
+      }
+      if (p) out.push(p);
     }
     return out;
   };
@@ -261,15 +275,21 @@ export function fitBoxes(cells: FitCell[], o: FitOpts): { box: BoxOut; style: nu
   recountOf(best);
   // pull corners that stick out back in, as far as the dots allow
   const hulls = exact.slice(0, cells.length);
+  // looked at along the edges too: both ends can be buried in other parts while the middle sticks out
+  const EDGES: number[][] = []; for (let k = 0; k < 8; k++) for (const s of [1, 2, 4]) if (!(k & s)) EDGES.push([k, k | s]);
+  const along = regs.length > 1 ? 10 : 0;
   const stick = (b: Box): number => {
     let sum = 0;
-    for (let k = 0; k < 8; k++) {
-      const p = [k & 1 ? b.hi[0]! : b.lo[0]!, k & 2 ? b.hi[1]! : b.lo[1]!, k & 4 ? b.hi[2]! : b.lo[2]!], x = b.ax[0]! * p[0]! + b.ax[3]! * p[1]! + b.ax[6]! * p[2]!, y = b.ax[1]! * p[0]! + b.ax[4]! * p[1]! + b.ax[7]! * p[2]!, z = b.ax[2]! * p[0]! + b.ax[5]! * p[1]! + b.ax[8]! * p[2]!;
-      if (under(x, y, z, 0)) continue; let m = Infinity;
+    const at = (p0: number, p1: number, p2: number): number => {
+      const x = b.ax[0]! * p0 + b.ax[3]! * p1 + b.ax[6]! * p2, y = b.ax[1]! * p0 + b.ax[4]! * p1 + b.ax[7]! * p2, z = b.ax[2]! * p0 + b.ax[5]! * p1 + b.ax[8]! * p2;
+      if (under(x, y, z, 0)) return 0; let m = Infinity;
       for (const R of exact) { let o1 = 0; for (let i = 0; i < R.length; i += 4) o1 = Math.max(o1, R[i]! * x + R[i + 1]! * y + R[i + 2]! * z - R[i + 3]!); m = Math.min(m, o1); }
       for (const n of notches) if (n.full.length && inside(n.full, x, y, z, 0)) { let d = Infinity; for (const i of n.solid) d = Math.min(d, n.full[i + 3]! - (n.full[i]! * x + n.full[i + 1]! * y + n.full[i + 2]! * z)); if (d < Infinity) m = Math.max(m, d); }
-      sum += Math.max(0, m - 0.002);
-    }
+      return Math.max(0, m - 0.002);
+    };
+    const c = (k: number, q: number) => (k & (1 << q) ? b.hi[q]! : b.lo[q]!);
+    for (let k = 0; k < 8; k++) sum += at(c(k, 0), c(k, 1), c(k, 2));
+    if (along) for (const [i, j] of EDGES as [number, number][]) { let m = 0; for (let q = 1; q < along; q++) { const t = q / along; m += at(c(i, 0) + (c(j, 0) - c(i, 0)) * t, c(i, 1) + (c(j, 1) - c(i, 1)) * t, c(i, 2) + (c(j, 2) - c(i, 2)) * t); } sum += m / 3; }
     return sum;
   };
   const redo = (b: Box, lo: Float64Array, hi: Float64Array): Box => { const c: Box = { ...b, lo, hi, bits: new Uint32Array(words), gain: 0 }; cover(c); return c; };
@@ -324,22 +344,25 @@ export function sinkOverlaps(boxes: BoxOut[], fixed: BoxOut[] = [], pass = 0): v
   const quads = sides.map(quad);
   sides.forEach((s, i) => {
     if (s.fix) return;
-    const q = quads[i]!, mine = turnLeft(flat(q.p, q.t1, q.t2)), over: { o: Side; p: number[][]; rel: number }[] = [];
+    const q = quads[i]!, mine = turnLeft(flat(q.p, q.t1, q.t2)), over: { o: Side; p: number[][]; lo: number; hi: number }[] = [];
     for (let j = 0; j < i; j++) { const o = sides[j]!; if (o.b === s.b || o.n.dot(s.n) < 1 - 2e-5) continue;
       const p = turnLeft(flat(quads[j]!.p, q.t1, q.t2)), both = cross(mine, p); if (areaOf(both) <= 1e-5) continue;
-      // faces that are a hair from parallel: how high the other one is in the middle of where they overlap
-      const [x, y] = [0, 1].map((k) => both.reduce((t, v) => t + v[k]!, 0) / both.length) as [number, number], c = s.n.clone().multiplyScalar(s.d).addScaledVector(q.t1, x).addScaledVector(q.t2, y), rel = o.d - o.n.dot(c);
-      if (Math.abs(rel) < 0.08) over.push({ o, p, rel });
+      // faces that are a hair from parallel: how high the other one is, all over where they overlap (they may cross)
+      const rel = both.map(([x, y]) => { const c = s.n.clone().multiplyScalar(s.d).addScaledVector(q.t1, x!).addScaledVector(q.t2, y!); return o.d - o.n.dot(c); }), lo = Math.min(...rel), hi = Math.max(...rel);
+      if (lo < 0.08 && hi > -0.08) over.push({ o, p, lo, hi });
     }
     if (!over.length) return;
     // go down until it's nowhere seen at the same depth as another face (what lies under a third one doesn't matter)
+    // (deep only where others cover it, or it would leave a dent)
+    let bare = [mine]; for (const h of over) bare = bare.flatMap((x) => cutAway(x, h.p));
+    const deep = bare.reduce((t, x) => t + areaOf(x), 0) < 0.01 ? 24 : 6;
     let best = 0, least = Infinity;
-    for (let k = 0; k < 12; k++) {
+    for (let k = 0; k < deep; k++) {
       const at = -k * SINK; let seen = 0;
-      for (const { o, p, rel } of over) {
-        if (Math.abs(rel - o.sink - at) >= SINK * 0.8) continue;
+      for (const { o, p, lo, hi } of over) {
+        if (lo - o.sink - at >= SINK * 0.8 || at - (hi - o.sink) >= SINK * 0.8) continue;
         let left = [cross(mine, p)];
-        for (const h of over) if (h.o !== o && h.rel - h.o.sink > at + SINK * 0.8) left = left.flatMap((x) => cutAway(x, h.p));
+        for (const h of over) if (h.o !== o && h.lo - h.o.sink > at + SINK * 0.8) left = left.flatMap((x) => cutAway(x, h.p));
         for (const x of left) seen += areaOf(x);
       }
       if (seen < least - 1e-9) { least = seen; best = k; }
@@ -350,7 +373,7 @@ export function sinkOverlaps(boxes: BoxOut[], fixed: BoxOut[] = [], pass = 0): v
   for (const s of sides) {
     if (!s.sink) continue;
     // a very thin block moves down as a whole, or there'd be nothing left of it
-    const size = s.b.size.getComponent(s.k), cut = Math.min(size * 0.4, s.sink);
+    const size = s.b.size.getComponent(s.k), cut = Math.min(Math.max(0, size - THIN), s.sink);
     s.b.size.setComponent(s.k, size - cut); s.b.center.addScaledVector(s.n, cut / 2 - s.sink);
   }
   // moving a thin block may have put another of its sides in line with something: look again
@@ -358,9 +381,13 @@ export function sinkOverlaps(boxes: BoxOut[], fixed: BoxOut[] = [], pass = 0): v
 }
 /** How much deeper an overlapping face goes (2.5 mm: too small to see, enough not to flicker). */
 const SINK = 0.0025;
+/** No block gets thinner than this. */
+const THIN = 0.015;
 export const stats = { left: 0, pool: 0, N: 0, tPool: 0, greedy: 0, it: 0, rounds: 0, dead: 0, deadAt: [] as number[][] };
 function clip2(p: number[][], a: number, b: number, c: number): number[][] { const out: number[][] = []; for (let i = 0; i < p.length; i++) { const u = p[i]!, v = p[(i + 1) % p.length]!, s = a * u[0]! + b * u[1]! - c, t = a * v[0]! + b * v[1]! - c; if (s <= 0) out.push(u); if ((s < 0 && t > 0) || (s > 0 && t < 0)) { const k = s / (s - t); out.push([u[0]! + (v[0]! - u[0]!) * k, u[1]! + (v[1]! - u[1]!) * k]); } } return out; }
 function insetPoly(p: number[][], w: number): number[][] { let out = p; for (let i = 0; i < p.length && out.length > 2; i++) { const a = p[i]!, b = p[(i + 1) % p.length]!, l = Math.hypot(b[0]! - a[0]!, b[1]! - a[1]!), nx = (b[1]! - a[1]!) / l, ny = -(b[0]! - a[0]!) / l; out = clip2(out, nx, ny, nx * a[0]! + ny * a[1]! - w); } return out; }
+/** An outline without edges of a few millimeters: their direction means nothing and can hide the whole face. */
+function noSpecks(p: V[]): V[] { const out: V[] = []; for (const v of p) if (!out.length || v.distanceTo(out[out.length - 1]!) > 0.012) out.push(v); while (out.length > 1 && out[0]!.distanceTo(out[out.length - 1]!) <= 0.012) out.pop(); return out; }
 const dist = (a: number[], b: number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
 const areaOf = (p: number[][]): number => { let A = 0; for (let k = 0; k < p.length; k++) { const a = p[k]!, b = p[(k + 1) % p.length]!; A += a[0]! * b[1]! - a[1]! * b[0]!; } return Math.abs(A) / 2; };
 const turnLeft = (p: number[][]): number[][] => { let A = 0; for (let k = 0; k < p.length; k++) { const a = p[k]!, b = p[(k + 1) % p.length]!; A += a[0]! * b[1]! - a[1]! * b[0]!; } return A < 0 ? p.slice().reverse() : p; };

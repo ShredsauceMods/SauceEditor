@@ -11,7 +11,7 @@ export interface PackedCell { p: number[]; hull: PackedFace[]; faces: PackedFace
 type PackedFace = [number, number, number, number, ...number[]];
 export interface GroundGrid { x: number; z: number; step: number; nx: number; nz: number; h: (number | null)[] }
 export type PackedBox = [number, number, number, number, number, number, number, number, number, number];
-export interface FitJob { cells: PackedCell[]; statics: PackedBox[]; eps: number; ground: GroundGrid | null }
+export interface FitJob { cells: PackedCell[]; statics: PackedBox[]; eps: number; ground: GroundGrid | null; /** Another starting point, to get another answer. */ seed?: number }
 export interface Solved { box: PackedBox; style: number }
 
 const v = (a: number[], i: number) => new THREE.Vector3(a[i]!, a[i + 1]!, a[i + 2]!);
@@ -49,7 +49,7 @@ export function solveJob(j: FitJob, ms: number): Solved[] {
   const cells = j.cells.map(unpackCell);
   for (const c of cells) { c.pts.forEach((p) => p.sub(O)); c.notches.forEach((n) => n.forEach((p) => p.sub(O))); for (const f of new Set([...c.hull, ...c.faces])) f.d -= f.n.dot(O); }
   const g = j.ground && groundOf(j.ground);
-  const out = fitBoxes(cells, { eps: j.eps, statics: j.statics.map((s) => { const b = unpackBox(s); b.center.sub(O); return b; }), poolMs: ms * 0.45, budgetMs: ms, groundAt: g ? (x, z) => { const h = g(x + o[0], z + o[2]); return h == null ? null : h - o[1]; } : undefined });
+  const out = fitBoxes(cells, { eps: j.eps, seed: j.seed, statics: j.statics.map((s) => { const b = unpackBox(s); b.center.sub(O); return b; }), poolMs: ms * 0.45, budgetMs: ms, groundAt: g ? (x, z) => { const h = g(x + o[0], z + o[2]); return h == null ? null : h - o[1]; } : undefined });
   return out.map((r) => { r.box.center.add(O); return { box: packBox(r.box), style: r.style }; });
 }
 

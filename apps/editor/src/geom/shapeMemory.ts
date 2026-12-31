@@ -12,6 +12,8 @@ export interface ShapeMem {
   boxes: PackedBox[]; styles: number[]; cells: MemCell[];
   /** How the shape is turned (x, y, z, w), so its size and arrows line up with it. */
   frame?: number[];
+  /** The precision its blocks were made with. */
+  eps?: number;
 }
 export interface Found { mem: ShapeMem; /** which candidate each remembered box is */ at: number[]; place: THREE.Matrix4 }
 

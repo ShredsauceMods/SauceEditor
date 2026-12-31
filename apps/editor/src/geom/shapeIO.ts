@@ -204,13 +204,15 @@ export interface CommitCtx {
   refRotation?: (srcIndex: number) => THREE.Quaternion | null;
   eps: number;
   groundAt?: (x: number, z: number) => number | null;
-  /** Boxes of other objects nearby that pieces may poke into (things the shape rests on). */
+  /** Boxes of other objects nearby. New faces don't land exactly on theirs; pieces never hide in them (they can be moved away). */
   statics: BoxOut[];
   localBox: (prefab: string) => THREE.Box3 | null;
   /** The block behind a source index (so new faces don't land exactly on ones that stay). */
   srcBox?: (srcIndex: number) => BoxOut | null;
   /** Most time to spend per part, in ms (live previews can't wait). */
   limit?: number;
+  /** Another starting point for the solver, to get another answer. */
+  seed?: number;
 }
 
 /** A group of touching cells that is solved in one go. */
@@ -275,8 +277,7 @@ export function planCommit(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): Co
     const cells = group.map((ci, k) => pack(ci, true, styleIx[k]!));
     mesh.cells.forEach((_, ci) => { if (!inGroup.has(ci) && group.some((g) => near(g, ci))) cells.push(pack(ci, false, -1)); });
     const bb = new THREE.Box3(); group.forEach((ci) => bb.union(boxes[ci]!));
-    const statics = ctx.statics.filter((b) => new THREE.Box3().setFromPoints(boxCorners8(b)).intersectsBox(bb.clone().expandByScalar(0.1)));
-    chunks.push({ cells: group, styles, shape: root(first), job: { cells, statics: statics.map(packBox), eps: ctx.eps, ground: ctx.groundAt ? sampleGround(ctx.groundAt, bb) : null } });
+    chunks.push({ cells: group, styles, shape: root(first), job: { cells, statics: [], eps: ctx.eps, ground: ctx.groundAt ? sampleGround(ctx.groundAt, bb) : null, ...(ctx.seed ? { seed: ctx.seed } : {}) } });
   }
   return { remove: dirtySrc, chunks };
 }
@@ -312,7 +313,7 @@ export function commitMesh(mesh: EditMesh, allSrc: number[], ctx: CommitCtx): { 
         boxes.sort((a, b) => vol(b.box) - vol(a.box));
         const src = mesh.cells[mine[0]!.chunk.cells[0]!]!.src[0], frame = src === undefined ? null : ctx.refRotation?.(src);
         memory.add({
-          boxes: boxes.map((b) => packBox(b.box)), styles: boxes.map((b) => b.style), ...(frame ? { frame: frame.toArray() } : {}),
+          eps: ctx.eps, boxes: boxes.map((b) => packBox(b.box)), styles: boxes.map((b) => b.style), ...(frame ? { frame: frame.toArray() } : {}),
           cells: mine.flatMap((p) => p.chunk.cells).map((ci) => { const c = cells[ci]!, at = new Map(c.v.map((v, i) => [v, i])); return { v: c.v.flatMap((i) => verts[i]!.toArray()), loops: c.loops.map((l) => l.map((i) => at.get(i)!)), style: look(mesh.cells[ci]!.style) }; }),
         });
       }

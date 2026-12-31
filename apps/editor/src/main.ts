@@ -40,6 +40,7 @@ import { Outliner, CATEGORIES } from "./outliner";
 import { ViewWidget } from "./viewWidget";
 import { EditSession, type EditCtx } from "./editMode";
 import { EditMesh } from "./geom/editMesh";
+import { compareShape } from "./geom/verify";
 import { objectBox, boxToObject, buildEditMesh, commitMesh, planCommit, planJobs, boxesTouch, boxCorners8, type CommitCtx } from "./geom/shapeIO";
 import { convexHull, clipPoints } from "./geom/hull";
 import type { BoxOut } from "./geom/decompose";
@@ -411,12 +412,12 @@ async function doSave(askForPath: boolean): Promise<void> {
   settle();
   if (!level) return;
   if (edit) exitEdit(true);
-  const name = `${safeName(title())}.levelData.bin`;
+  const fixed = checkShapes(), name = `${safeName(title())}.levelData.bin`;
   try {
     const bytes = writeLevel(level);
     const p = await saveBytes(bytes, name, savedPath, askForPath);
     if (p) savedPath = p;
-    if (p) { dirty = false; clearRecovery(); keepTab(bytes); refreshTop(); groups.addKey(`f:${p}`); if (origin.mine) void remember(level, origin.urlid, origin.urlid || `f:${p}`); toast(`Saved ${p}`); status("Saved"); }
+    if (p) { dirty = false; clearRecovery(); keepTab(bytes); refreshTop(); groups.addKey(`f:${p}`); if (origin.mine) void remember(level, origin.urlid, origin.urlid || `f:${p}`); toast(`Saved ${p}${fixed}`); status("Saved"); }
   } catch (e) {
     toast(`Save failed: ${(e as Error).message}`, 6000);
   }
@@ -466,6 +467,7 @@ async function doTest(from: TestFrom = settings.testFrom): Promise<void> {
   settle();
   if (!level) return;
   if (edit) exitEdit(true);
+  const fixed = checkShapes();
   if (from === "feature" && !selected.size) { toast("Select a feature first."); return; }
   const errors = validateLevel(level).filter((i) => i.severity === "error");
   if (errors.length && !(await ask(`This level has ${errors.length} problem(s), e.g. "${errors[0]!.message}". Test anyway?`, "Test anyway"))) return;
@@ -493,7 +495,7 @@ async function doTest(from: TestFrom = settings.testFrom): Promise<void> {
     if (await ask(`${r.message} (Chrome or Edge). Unzip it, then at chrome://extensions turn on Developer mode and Load unpacked. Save and reload this page after.`, "Download helper")) window.open(HELPER_ZIP, "_blank", "noopener");
     return;
   }
-  toast(r.message, 7000);
+  toast(r.message + fixed, 7000);
   status(r.ok ? "Sent to game" : r.message);
 }
 function testItems(): Items {
@@ -639,34 +641,71 @@ for (const t of ["pointerdown", "keydown", "wheel"] as const) window.addEventLis
 /** The look of a shape's parts, taken from its blocks. */
 const styleIn = (solid: Solid) => (st: number) => { const o = level!.objects.find((x) => x.id === solid.ids[Math.max(0, solid.mem.styles.indexOf(st))])!; return { prefab: o.prefab, color: o.color, concreteType: o.concreteType }; };
 /** Turn a changed shape into blocks and take over from the old ones. Returns the new objects. */
-function solveShape(cells: ShapeCell[], idx: number[], solid: Solid, frame: THREE.Quaternion, limit = 450): LevelObject[] {
+function solveShape(cells: ShapeCell[], idx: number[], solid: Solid, frame: THREE.Quaternion, limit = 450, seed = 0): LevelObject[] {
   const styleOf = styleIn(solid);
   const mesh = meshOf(cells, idx, styleOf);
   editStatics = staticsNear(mesh.verts, new Set(idx));
-  const r = commitMesh(mesh, idx, { ...commitCtx(), refRotation: () => frame, limit });
+  const r = commitMesh(mesh, idx, { ...commitCtx(), refRotation: () => frame, limit, seed });
   editStatics = [];
   const added = r.add.map((a) => boxToObject(a.box, a.style, view.localBox(a.style.prefab) ?? unitBox, newId()));
   r.remember(added.map((o) => objectBox(o, view.localBox(o.prefab) ?? unitBox)));
   return added;
 }
+const checked = new WeakMap<Solid, { key: string; bad: boolean }>();
+/** Do the blocks of a shape look like the shape? The editor draws the shape, but the game gets the blocks. */
+function offShape(s: Solid, idx = view.solids.members(s)): boolean {
+  if (!level || s.stretch) return false;
+  const key = s.place.elements.map((v) => v.toFixed(3)).join(), had = checked.get(s);
+  if (had?.key === key) return had.bad;
+  const mesh = meshOf(s.cells(), idx, styleIn(s)), m = compareShape(mesh, idx.map((i) => objectBox(level!.objects[i]!, view.localBox(level!.objects[i]!.prefab) ?? unitBox)), terrainHeight);
+  const bad = m.out > Math.max(0.05, settings.precision, s.mem.eps ?? 0) * 1.3 + 0.005 || m.hole > 0.02;
+  checked.set(s, { key, bad });
+  return bad;
+}
+/** Before a level leaves the editor: redo shapes whose blocks came out different. Returns a note for the message. */
+function checkShapes(): string {
+  if (!level) return "";
+  settle();
+  const off = view.solids.list.filter((s) => offShape(s));
+  if (!off.length) return "";
+  const open = (list: Solid[]): Unit[] => list.map((s) => ({ idx: view.solids.members(s), solid: s })).filter((u) => !u.idx.some((i) => view.isLocked(level!, i)));
+  const units = open(off);
+  if (units.length) {
+    history.push("Fix blocks", level.objects);
+    // still not right? another starting point gives another answer
+    for (let go = 0, list = units; go < 4 && list.length; go++, list = open(view.solids.list.filter((s) => offShape(s)))) {
+      for (const u of list) u.solid!.stretch = new THREE.Matrix4();
+      rebuildStretched(list, true, go);
+    }
+    markDirty();
+  }
+  const left = view.solids.list.filter((s) => offShape(s)).length;
+  if (left) toast(`${left} shape${left > 1 ? "s" : ""} may look different in the game. Shift+Z shows the real blocks.`, 9000);
+  return units.length > left ? ` · fixed the blocks of ${units.length - left} shape${units.length - left > 1 ? "s" : ""}` : "";
+}
+/** Did moving this shape uncover something: a block that used to stick out under the snow, or a side that was never built there? */
+function uncovered(u: Unit & { q: THREE.Quaternion; center: THREE.Vector3 }): boolean {
+  const s = u.solid!, now = s.pose(), h = (p: THREE.Vector3) => p.y - (terrainHeight(p.x, p.z) ?? -Infinity);
+  const back = (p: THREE.Vector3) => p.clone().sub(now.center).applyQuaternion(now.q.clone().invert()).applyQuaternion(u.q).add(u.center);
+  return s.points().some((p) => h(back(p)) < -0.01 && h(p) > 0.01) || offShape(s, u.idx);
+}
 /** Resized shapes get new blocks, so slopes stay smooth. Selects the result. */
-function rebuildStretched(units: Unit[]): void {
+function rebuildStretched(units: Unit[], quiet = false, seed = 0): void {
   if (!level) return;
   const gone = new Set<number>(), fresh: LevelObject[] = [], keep = new Set(selectedIds());
   for (const u of units) {
     const s = u.solid;
     if (!s?.stretch) continue;
-    const frame = s.pose().q, added = solveShape(s.cells(), u.idx, s, frame);
+    const picked = !quiet || u.idx.some((i) => selected.has(i)), frame = s.pose().q, added = solveShape(s.cells(), u.idx, s, frame, 450, seed);
     s.stretch = null;
     if (!added.length) continue;
     s.ids.forEach((id) => { gone.add(id); keep.delete(id); });
     groups.replaced(s.ids, added.map((o) => o.id));
-    fresh.push(...added);
+    fresh.push(...added); if (picked) added.forEach((o) => keep.add(o.id));
   }
   level.objects = [...fresh, ...level.objects.filter((o) => !gone.has(o.id))];
   selected.clear();
   level.objects.forEach((o, i) => { if (keep.has(o.id)) selected.add(i); });
-  fresh.forEach((_, i) => selected.add(i));
   view.solids.sync(level);
   view.rebuild(level).then(afterSelection);
 }
@@ -1157,6 +1196,7 @@ function repeatLast(n = 1): void {
 
 function endXform(x: Xform, label: string, record = true, offer = true): void {
   snapMarker.visible = false;
+  if (!x.stretched && record && x.units.length <= 30) for (const u of x.units) if (u.solid && uncovered(u)) { u.solid.stretch = new THREE.Matrix4(); x.stretched = true; }
   if (x.stretched) lastXform = null; else rememberXform(x.originals);
   if (record) history.push(label, x.before);
   if (x.stretched) {
@@ -3102,6 +3142,7 @@ async function addPart(c: { name: string; author: string; folder: string; object
 async function saveAsPart(suggest?: string): Promise<void> {
   if (!level || !selected.size) return;
   if (edit) exitEdit(true);
+  checkShapes();
   if (selected.size > MAX_OBJECTS) { toast(`Parts hold up to ${MAX_OBJECTS} objects.`, 6000); return; }
   const idx = [...selected].sort((a, b) => a - b).filter((i) => level!.objects[i]!.prefab !== "Objects/PlayerStartPosition");
   if (!idx.length) { toast("The player start can't be a part."); return; }
@@ -3781,7 +3822,7 @@ const hooks = {
   customPivot: () => customPivot?.toArray() ?? null,
   knobs: () => knobInfo.map((k) => ({ axis: k.axis, pos: k.pos.toArray(), n: k.n.toArray() })),
   unityEuler, saveAsPart, groups, parts: () => parts, origin: () => origin, importParts,
-  readBack: (b: Uint8Array) => readLevel(b),
+  readBack: (b: Uint8Array) => readLevel(b), checkShapes, offShapes: () => (settle(), view.solids.list.filter((s) => offShape(s)).length), offDetail: () => { settle(); return view.solids.list.filter((s) => offShape(s)).map((s) => { const idx = view.solids.members(s), boxes = idx.map((i) => objectBox(level!.objects[i]!, view.localBox(level!.objects[i]!.prefab) ?? unitBox)); return { m: compareShape(meshOf(s.cells(), idx, styleIn(s)), boxes, terrainHeight), eps: s.mem.eps, cells: s.cells().map((c) => ({ pts: c.pts.map((p) => p.toArray()), loops: c.loops, style: c.style })), boxes: boxes.map((b) => [b.center.toArray(), b.q.toArray(), b.size.toArray()]), ground: terrainHeight(boxes[0]!.center.x, boxes[0]!.center.z) }; }); }, solidCount: () => view.solids.list.length, membersAt: (i: number) => { const s = level && view.solidAt(level, i); return s ? view.solids.members(s) : null; },
   threePosOf: (u: [number, number, number]) => toThreePos(u).toArray(),
   testStart: (f: TestFrom) => { const r = testStart(f); return r && { pos: fromThreePos(r.pos), dir: r.dir.toArray() }; },
   insert: (objs: LevelObject[]) => { if (level) { history.push("Add", level.objects); insertObjects(objs); markDirty(); } },
