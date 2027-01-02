@@ -539,6 +539,7 @@ viewportEl.addEventListener("drop", async (e) => {
   hideDrop();
   const f = e.dataTransfer?.files?.[0];
   if (!f) return;
+  const all = [...e.dataTransfer!.files]; if (all.some((x) => MODEL_FILES.test(x.name))) { await importModel(all); return; }
   if (/\.(saucepart|json)$/i.test(f.name)) { await importParts(await f.text()); return; }
   if (dirty && !(await ask("Discard unsaved changes?", "Discard"))) return;
   await openFile(await fromBytes(f.name, null, new Uint8Array(await f.arrayBuffer())));
@@ -658,7 +659,7 @@ function offShape(s: Solid, idx = view.solids.members(s)): boolean {
   const key = s.place.elements.map((v) => v.toFixed(3)).join(), had = checked.get(s);
   if (had?.key === key) return had.bad;
   const mesh = meshOf(s.cells(), idx, styleIn(s)), m = compareShape(mesh, idx.map((i) => objectBox(level!.objects[i]!, view.localBox(level!.objects[i]!.prefab) ?? unitBox)), terrainHeight);
-  const bad = m.out > Math.max(0.05, settings.precision, s.mem.eps ?? 0) * 1.3 + 0.005 || m.hole > 0.02;
+  const bad = m.out > Math.max(0.05, settings.precision, s.mem.eps ?? 0) * 1.3 + 0.005 || m.hole > 0.02 || m.lip > 0.004;
   checked.set(s, { key, bad });
   return bad;
 }
@@ -2289,7 +2290,7 @@ menuBar([[$("btnFile"), fileItems], [$("btnApp"), appItems], [$("btnHelp"), help
 /** Everything you can add, by kind. */
 function addItems(): Items {
   const arm = (key: string, label: string, words = ""): Action => ({ label, words: `add ${words}`, run: () => { if (rtab !== "features" || edit) setRightTab("features"); shelfItem(key)?.arm(); } });
-  return shelfTabs().map((t) => ({ label: t.name, icon: t.icon, sub: t.sections.flatMap((s, i) => [...(i ? ["-" as const] : []), ...s.items.map((it) => arm(it.key, it.label, WORDS[it.key]))]) }));
+  return [...shelfTabs().map((t): Action => ({ label: t.name, icon: t.icon, sub: t.sections.flatMap((s, i) => [...(i ? ["-" as const] : []), ...s.items.map((it) => arm(it.key, it.label, WORDS[it.key]))]) })), "-", { icon: "import", label: "3D Model…", run: pickModel, words: "import mesh glb gltf obj stl blender sketchfab" }];
 }
 const addMenu = () => openMenu(lastMouse.x, lastMouse.y, addItems(), { title: "Add", typeToFind: true });
 /** F3: find any command by name. */
@@ -2664,7 +2665,7 @@ function commitTool(spec: ToolSpec, r: Result, values: Vals): void {
   if (!level) return;
   placeResult(spec, r);
   status(spec.done?.(r.objects.length) ?? `Added ${r.objects.length}`);
-  if (spec.params.length) adjust.show({
+  if (spec.params.length && !spec.once) adjust.show({
     title: spec.title, params: spec.params, values, stamp: () => history.stamp,
     redo: (v) => {
       undoQuietly();
@@ -2687,6 +2688,7 @@ function placeResult(spec: ToolSpec, r: Result): void {
   if (from && from.length > 1) for (let i = 0; i + from.length <= fresh.length; i += from.length) groups.copied(from.map((id, k) => [id, fresh[i + k]!.id]));
   level.objects = level.objects.filter((o) => !gone.has(o.id));
   insertObjects(fresh);
+  if (r.group) { groups.make(fresh.map((o) => o.id), r.group); refreshTop(); afterSelection(); }
   markDirty();
 }
 /** Step back without a message or a redraw, right before doing the same thing again with other values. */
@@ -2710,9 +2712,28 @@ function selectIds(ids: Iterable<number>): void {
 const build = makeBuildTools({
   objects: () => level?.objects ?? [], selection: () => [...selected],
   box: (o) => { const lb = view.localBox(o.prefab); return lb && objectBox(o, lb); },
-  localBox: (p) => view.localBox(p), isBlock: (p) => isBox(p), unit: (o) => view.solids.of(o.id)?.ids ?? [o.id], segments: (o) => view.solids.of(o.id)?.segments() ?? null, camera, toScreen, groundAt: (x, z) => terrainHeight(x, z), toast,
+  localBox: (p) => view.localBox(p), isBlock: (p) => isBox(p), unit: (o) => view.solids.of(o.id)?.ids ?? [o.id], segments: (o) => view.solids.of(o.id)?.segments() ?? null, camera, toScreen, groundAt: (x, z) => terrainHeight(x, z), toast, ray: (e) => rayFrom(e).ray.clone(),
   surface: (e, ids) => surfaceAt(e, ids && level ? new Set(level.objects.map((_, i) => i).filter((i) => ids.has(level!.objects[i]!.id))) : undefined),
 });
+const MODEL_FILES = /\.(glb|gltf|obj|stl)$/i;
+/** Rebuild a 3D model out of blocks. */
+async function importModel(files: File[]): Promise<void> {
+  if (!level) { toast("Open a level first."); return; }
+  const main = files.find((f) => MODEL_FILES.test(f.name)); if (!main) return;
+  if (edit) exitEdit(true); if (modal) confirmModal(); armPrefab(null); adjust.hide(); waitForPick(null); if (rtab !== "features") setRightTab("features");
+  status(`Reading ${main.name}…`);
+  try {
+    const { readModel } = await import("./modelFile"), { modelTool } = await import("./modelTool"), soup = await readModel(files); if (!level) return;
+    const r = canvas.getBoundingClientRect(), hit = surfaceAt({ clientX: r.left + r.width * 0.55, clientY: r.top + r.height * 0.55 }), at = hit?.point ?? camera.position.clone().add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(20));
+    selected.clear(); afterSelection();
+    toolPanel.start(modelTool(main.name.replace(/\.[^.]+$/, "").slice(0, 40), soup, { at, surface: (e) => surfaceAt(e), localBox: (p) => view.localBox(p), refresh: () => toolPanel.refresh() }));
+    status(""); if (soup.missing.length) toast(`Colors missing: ${soup.missing.slice(0, 3).join(", ")}. Pick those files together with the model.`, 8000);
+  } catch (e) { status(""); toast(String((e as Error)?.message ?? e), 8000); }
+}
+function pickModel(): void {
+  const f = document.createElement("input"); f.type = "file"; f.multiple = true; f.accept = ".glb,.gltf,.obj,.stl,.bin,.mtl,.png,.jpg,.jpeg";
+  f.onchange = () => { if (f.files?.length) void importModel([...f.files]); }; f.click();
+}
 type BuildName = keyof typeof build;
 function startTool(name: BuildName, over = {}): void {
   if (!level) { toast("Open a level first."); return; }
@@ -2757,6 +2778,7 @@ const buildItems = (): (Action | "-")[] => {
     t("measure", "Measure", "Distance, height, slope", "measure"),
   ];
 };
+for (const t of ["keydown", "keyup"] as const) window.addEventListener(t, (e) => { if (toolPanel.active && !e.repeat && (e.key === "Control" || e.key === "Meta")) toolPanel.modifier(t === "keydown"); }, true);
 window.addEventListener("keydown", (e) => {
   if (!toolPanel.active || askOpen || capturingKey || document.getElementById("settingsOverlay")) return;
   if (toolPanel.key(e)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
@@ -3098,7 +3120,7 @@ async function loadParts(): Promise<void> {
   try { old = JSON.parse(localStorage.getItem(OLD_PARTS) ?? "[]") as unknown[]; } catch {}
   if (old.length && !localStorage.getItem(`${OLD_PARTS}-moved`)) { // parts from earlier versions (the old copy is left alone)
     let all = true;
-    for (const raw of old) { const c = cleanPart(raw, knownPrefab); const key = newKey(); if (c) all = (await dbSet("parts", key, { name: c.name, author: c.author, folder: c.folder, objects: c.objects, key, created: Number((raw as Part).created) || Date.now(), share: "yes" })) && all; }
+    for (const [i, raw] of old.entries()) { const c = cleanPart(raw, knownPrefab); const key = `old${i}`; /* same key every time: closing the page halfway can't double them */ if (c) all = (await dbSet("parts", key, { name: c.name, author: c.author, folder: c.folder, objects: c.objects, key, created: Number((raw as Part).created) || Date.now(), share: "yes" })) && all; }
     if (all) try { localStorage.setItem(`${OLD_PARTS}-moved`, "1"); } catch {}
   }
   const seen = new Set<string>();

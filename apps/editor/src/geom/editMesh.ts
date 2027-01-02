@@ -351,6 +351,18 @@ export class EditMesh {
    */
   bevel(key: string, width: number, segments: number): boolean {
     this.bevelled = segments;
+    // wider than the part itself would cut all of it away: stop short of that
+    for (let k = 0, w = width; k < 24; k++, w *= 0.8) {
+      const c = this.bevelCuts(key, w, segments);
+      if (typeof c === "boolean") return c;
+      const keep = this.cells; this.applyCuts([c]);
+      if (this.cells.length === keep.length) return true;
+      this.cells = keep;
+    }
+    return false;
+  }
+  /** The cuts that bevel one edge. Inside corners are filled right away instead (true or false: whether that worked). */
+  private bevelCuts(key: string, width: number, segments: number, outside = false): { cells: number[]; planes: { n: V; d: number }[] } | boolean {
     const e = this.edge(key);
     if (!e || e.faces.length !== 2) return false;
     const f1 = this.faces[e.faces[0]!]!, f2 = this.faces[e.faces[1]!]!;
@@ -363,7 +375,7 @@ export class EditMesh {
     };
     const t1 = inward(f1), t2 = inward(f2);
     // Inside corner: fill it with a rounded strip instead of cutting a round one off.
-    if (t1.dot(f2.n) > 1e-6 && t2.dot(f1.n) > 1e-6) return this.fillCorner(e.a, e.b, f1, f2, t1, t2, width, segments);
+    if (t1.dot(f2.n) > 1e-6 && t2.dot(f1.n) > 1e-6) return !outside && this.fillCorner(e.a, e.b, f1, f2, t1, t2, width, segments);
     if (t1.dot(f2.n) > -1e-6 || t2.dot(f1.n) > -1e-6) return false;
     const cells = this.cellsWith([e.a, e.b]);
     if (!cells.length) return false;
@@ -386,10 +398,13 @@ export class EditMesh {
       if (n.dot(C.clone().sub(p)) > 0) n.negate(); // keep the side with the solid in it
       planes.push({ n, d: n.dot(p) });
     }
-    const set = new Set(cells);
-    this.cells = this.cells.map((c, ci) => {
-      if (!set.has(ci)) return c;
-      const keep = this.cells;
+    return { cells, planes };
+  }
+  private applyCuts(cuts: { cells: number[]; planes: { n: V; d: number }[] }[]): void {
+    const keep = this.cells;
+    this.cells = keep.map((c, ci) => {
+      const planes = cuts.filter((x) => x.cells.includes(ci)).flatMap((x) => x.planes);
+      if (!planes.length) return c;
       let cur: Cell | null = c;
       for (const pl of planes) {
         this.cells = keep.map((x, k) => (k === ci ? cur! : x));
@@ -400,7 +415,122 @@ export class EditMesh {
       this.cells = keep;
       return cur;
     }).filter((c): c is Cell => !!c);
-    return true;
+  }
+
+  /**
+   * Bevel several edges that meet, like a crease over the top of a jump and down its sides. All cuts are
+   * worked out before the first one is made, so the round goes around the corners. Returns how many edges were done.
+   */
+  bevelAll(list: [V, V][], width: number, segments: number): number {
+    this.bevelled = segments;
+    const near = (i: number, p: V) => this.verts[i]!.distanceTo(p) < 1e-3;
+    const find = ([a, b]: [V, V]) => this.edges.find((e) => (near(e.a, a) && near(e.b, b)) || (near(e.a, b) && near(e.b, a)));
+    const kind = (e: MEdge): number => { // 1 outside corner, -1 inside corner, 0 flat
+      if (e.faces.length !== 2) return 0;
+      const [f1, f2] = [this.faces[e.faces[0]!]!, this.faces[e.faces[1]!]!], A = this.verts[e.a]!, s = f2.n.dot(this.faceCenter(f1).sub(A)) + f1.n.dot(this.faceCenter(f2).sub(A));
+      return f1.n.dot(f2.n) > 1 - 1e-4 ? 0 : s < 0 ? 1 : -1;
+    };
+    const all = list.map(find).filter((e): e is MEdge => !!e); let out = all.filter((e) => kind(e) > 0), inn = all.filter((e) => kind(e) < 0);
+    const count = (l: MEdge[]) => { const n = new Map<number, number>(); for (const e of l) for (const v of [e.a, e.b]) n.set(v, (n.get(v) ?? 0) + 1); return n; };
+    // a loop over a jump closes underneath, where the crease bends the other way: leave that edge alone
+    const touches = (e: MEdge, l: MEdge[]) => l.some((x) => x.a === e.a || x.a === e.b || x.b === e.a || x.b === e.b);
+    if (out.length > inn.length) inn = inn.filter((e) => !touches(e, out)); else if (inn.length > out.length) out = out.filter((e) => !touches(e, inn));
+    const one = (l: [V, V][]) => { let ok = 0; for (const q of l) { const e = find(q); if (e && this.bevel(e.key, width, this.bevelled = Math.min(this.bevelled, segments))) { ok++; this.rebuild(); } } return ok; };
+    // edges that meet some other way (all around a top, say): work out every cut first, so they meet in clean corners
+    const together = (l: MEdge[]): number | null => {
+      if (![...count(l).values()].some((n) => n > 1)) return null;
+      for (let k = 0, w = width; k < 24; k++, w *= 0.8) {
+        const cuts = l.map((e) => this.bevelCuts(e.key, w, segments, true)).filter((c): c is { cells: number[]; planes: { n: V; d: number }[] } => typeof c === "object");
+        if (!cuts.length) return null;
+        const keep = this.cells; this.applyCuts(cuts);
+        if (this.cells.length === keep.length) { this.rebuild(); return cuts.length; }
+        this.cells = keep; // too wide: a part would be gone
+      }
+      return null;
+    };
+    const spots = (l: MEdge[]) => l.map((e) => [this.verts[e.a]!.clone(), this.verts[e.b]!.clone()] as [V, V]);
+    const insides = spots(inn), first = this.round(out, width, segments, false, count(out)) ?? together(out) ?? one(spots(out)); this.rebuild();
+    const again = insides.map(find).filter((e): e is MEdge => !!e);
+    return first + (this.round(again, width, segments, true, count(again)) ?? one(insides));
+  }
+
+  /** The crease of `out` as one round. Null when it isn't a crease that runs on (then nothing has changed). */
+  private round(out: MEdge[], width: number, segments: number, inside: boolean, shared: Map<number, number>): number | null {
+    if (![...shared.values()].some((n) => n > 1)) return null;
+    const sel = new Set(out), planes: { cells: number[]; n: V; d: number }[] = [];
+    // from a corner, the two edges that lead away from the crease: which side each is on follows from the faces
+    const outline = (f: MFace) => this.cells[f.cell]!.loops?.find((l) => f.idx.every((x) => l.includes(x))) ?? f.idx;
+    const away = (f: MFace, v: number, o: number): number => { const l = outline(f), at = l.indexOf(v), n = l.length; return [l[(at + 1) % n]!, l[(at + n - 1) % n]!].find((x) => x !== o) ?? -1; };
+    const sides = new Map<number, [V, V]>(), taken = new Map<number, [number, number]>(); let room = width;
+    const walk = (e: MEdge, flip: boolean, seen: Set<MEdge>): boolean => {
+      seen.add(e);
+      const f = e.faces.map((k) => this.faces[k]!); if (flip) f.reverse();
+      for (const [v, o] of [[e.a, e.b], [e.b, e.a]] as const) {
+        const u1 = away(f[0]!, v, o), u2 = away(f[1]!, v, o); if (u1 < 0 || u2 < 0) return false;
+        const had = taken.get(v); if (had && (had[0] !== u1 || had[1] !== u2)) return false; // not a crease that runs on
+        const d1 = this.verts[u1]!.clone().sub(this.verts[v]!), d2 = this.verts[u2]!.clone().sub(this.verts[v]!);
+        room = Math.min(room, d1.length(), d2.length()); taken.set(v, [u1, u2]); sides.set(v, [d1.normalize(), d2.normalize()]);
+        for (const x of out) if (!seen.has(x) && (x.a === v || x.b === v)) { const xo = x.a === v ? x.b : x.a, g = this.faces[x.faces[0]!]!; if (!walk(x, away(g, v, xo) !== u1, seen)) return false; }
+      }
+      return true;
+    };
+    const seen = new Set<MEdge>(); for (const e of out) if (!seen.has(e) && !walk(e, false, seen)) return null;
+    const n = Math.max(1, segments), arcs = new Map<number, V[]>();
+    for (const [v, [s1, s2]] of sides) {
+      const A = this.verts[v]!, half = s1.angleTo(s2) / 2;
+      if (half > Math.PI / 2 - 1e-3) { arcs.set(v, Array.from({ length: n + 1 }, (_, k) => A.clone().addScaledVector(s1, room * (1 - k / n)).addScaledVector(s2, (room * k) / n))); continue; }
+      const C = s1.clone().add(s2).normalize().multiplyScalar(room / Math.cos(half)), r1 = s1.clone().multiplyScalar(room).sub(C), r2 = s2.clone().multiplyScalar(room).sub(C), ang = r1.angleTo(r2), axis = new THREE.Vector3().crossVectors(r1, r2).normalize();
+      arcs.set(v, Array.from({ length: n + 1 }, (_, k) => A.clone().add(C).add(r1.clone().applyAxisAngle(axis, (ang * k) / n))));
+    }
+    if (inside) return this.fillRound(out.map((e) => ({ e, A: this.verts[e.a]!.clone(), B: this.verts[e.b]!.clone(), P: arcs.get(e.a)!, Q: arcs.get(e.b)!, side: sides.get(e.a)! })), n);
+    for (const e of sel) {
+      const cells = this.cellsWith([e.a, e.b]), dir = this.verts[e.b]!.clone().sub(this.verts[e.a]!), mid = polyCentroid(this.verts, cells.flatMap((c) => this.cells[c]!.v)), sa = shared.get(e.a)! > 1, sb = shared.get(e.b)! > 1;
+      let P = arcs.get(e.a)!, Q = arcs.get(e.b)!;
+      // where the crease ends, the round just runs out along it
+      if (sa && !sb) Q = P.map((p) => p.clone().add(dir)); else if (sb && !sa) P = Q.map((p) => p.clone().sub(dir));
+      for (let k = 0; k < n; k++) {
+        const N = P[k + 1]!.clone().sub(P[k]!).add(Q[k + 1]!).sub(Q[k]!).cross(Q[k]!.clone().sub(P[k]!).add(Q[k + 1]!).sub(P[k + 1]!));
+        if (N.length() < 1e-9) continue; N.normalize();
+        const four = [P[k]!, P[k + 1]!, Q[k]!, Q[k + 1]!]; let d = four.reduce((t, p) => t + N.dot(p), 0) / 4;
+        if (N.dot(mid) > d) { N.negate(); d = -d; }
+        planes.push({ cells, n: N, d });
+      }
+    }
+    const keep = this.cells;
+    this.cells = keep.map((c, ci) => {
+      let cur: Cell | null = c;
+      for (const pl of planes) { if (!pl.cells.includes(ci)) continue; this.cells = keep.map((x, k) => (k === ci ? cur! : x)); const part = this.clipCell(ci, pl.n, pl.d); cur = part ? { ...cur!, ...part, dirty: true } : null; if (!cur) break; }
+      this.cells = keep; return cur;
+    }).filter((c): c is Cell => !!c);
+    this.rebuild();
+    return out.length;
+  }
+
+  /** Lay wedges into inside corners that meet. The faces are cut where the round starts, so everything lines up. */
+  private fillRound(list: { e: MEdge; A: V; B: V; P: V[]; Q: V[]; side: [V, V] }[], n: number): number | null {
+    const before = this.snapshot(), near = (i: number, p: V) => this.verts[i]!.distanceTo(p) < 1e-3;
+    const src = this.cells[this.faces[list[0]!.e.faces[0]!]!.cell]!.src, style = this.cells[this.faces[list[0]!.e.faces[0]!]!.cell]!.style;
+    const cuts = list.flatMap(({ e, P, Q, side, A, B }) => [0, n].map((k, i) => { const f = e.faces.map((x) => this.faces[x]!).sort((x, y) => Math.abs(x.n.dot(side[i]!)) - Math.abs(y.n.dot(side[i]!)))[0]!; return { p: P[k]!, q: Q[k]!, nn: f.n.clone(), A, B }; }));
+    for (const { p, q, nn, A, B } of cuts) {
+      const f = this.faces.find((f) => f.n.dot(nn) > 1 - 1e-6 && [A, B].every((x) => f.idx.some((i) => near(i, x))));
+      if (!f) { this.restore(before); return null; }
+      const pn = q.clone().sub(p).cross(nn).normalize(), d = pn.dot(p);
+      if (f.idx.every((i) => pn.dot(this.verts[i]!) - d > -1e-3) || f.idx.every((i) => pn.dot(this.verts[i]!) - d < 1e-3)) continue; // starts at the face's far edge
+      this.cut(pn, d, f.cell); this.rebuild();
+    }
+    for (const { A, B, P, Q } of list) for (let k = 0; k < n; k++) this.addWedge([A, P[k]!, P[k + 1]!, B, Q[k]!, Q[k + 1]!], src, style);
+    this.rebuild();
+    // a crease that still shows means the wedges didn't fit
+    if (list.some(({ A, B }) => this.edges.some((e) => (near(e.a, A) && near(e.b, B)) || (near(e.a, B) && near(e.b, A))))) { this.restore(before); return null; }
+    return list.length;
+  }
+  private addWedge(at: V[], src: number[], style: CellStyle): void {
+    const v = at.map((p) => this.addVertex(p)), mid = polyCentroid(this.verts, v);
+    this.cells[this.addCell(v, src, style)]!.loops = [[0, 1, 2], [3, 5, 4], [0, 3, 4, 1], [1, 4, 5, 2], [2, 5, 3, 0]].map((l) => {
+      const q = l.map((i) => v[i]!), c = polyCentroid(this.verts, q), N = new THREE.Vector3();
+      q.forEach((i, j) => N.add(this.verts[i]!.clone().sub(c).cross(this.verts[q[(j + 1) % q.length]!]!.clone().sub(c))));
+      return N.dot(c.sub(mid)) < 0 ? q.reverse() : q;
+    });
   }
 
   /** How many segments the last bevel really got (a twisted inside corner can only take so many). */
@@ -436,14 +566,7 @@ export class EditMesh {
       if (!f) return false;
       this.cut(pn, pn.dot(p), f.cell); this.rebuild();
     }
-    for (let k = 0; k < n; k++) {
-      const v = [0, 1].flatMap((e) => [ends[e]!, at(e, ...arc[k]!), at(e, ...arc[k + 1]!)]).map((p) => this.addVertex(p)), mid = polyCentroid(this.verts, v);
-      this.cells[this.addCell(v, src, style)]!.loops = [[0, 1, 2], [3, 5, 4], [0, 3, 4, 1], [1, 4, 5, 2], [2, 5, 3, 0]].map((l) => {
-        const q = l.map((i) => v[i]!), c = polyCentroid(this.verts, q), N = new THREE.Vector3();
-        q.forEach((i, j) => N.add(this.verts[i]!.clone().sub(c).cross(this.verts[q[(j + 1) % q.length]!]!.clone().sub(c))));
-        return N.dot(c.sub(mid)) < 0 ? q.reverse() : q;
-      });
-    }
+    for (let k = 0; k < n; k++) this.addWedge([0, 1].flatMap((e) => [ends[e]!, at(e, ...arc[k]!), at(e, ...arc[k + 1]!)]), src, style);
     // On twisted faces very thin wedges stop fitting together: then use fewer.
     if (n > 1) {
       this.rebuild();

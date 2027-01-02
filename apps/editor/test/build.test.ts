@@ -100,6 +100,12 @@ describe("paths, wires and chunks", () => {
     expect(w[0]!.y).toBe(10); expect(w[4]!.y).toBeCloseTo(8); expect(w[8]!.y).toBeCloseTo(10); expect(w[16]!.y).toBeCloseTo(14);
     expect(w.length).toBe(17);
   });
+  it("square pipe turns a corner without a notch", () => {
+    const [a, b] = tube([V(0, 0, 0), V(0, 3, 0), V(0, 3, 5)], 0.4, 1) as [any, any];
+    const has = (x: any, p: any) => { const l = p.clone().sub(x.center).applyQuaternion(x.q.clone().invert()); return Math.abs(l.x) <= x.size.x / 2 + 1e-6 && Math.abs(l.y) <= x.size.y / 2 + 1e-6 && Math.abs(l.z) <= x.size.z / 2 + 1e-6; };
+    expect(has(a, V(0.2, 3.2, -0.2)) || has(b, V(0.2, 3.2, -0.2))).toBe(true);
+    expect(a.size.z).toBeCloseTo(3.2, 6); expect(b.size.z).toBeCloseTo(5.2, 6);
+  });
   it("makes round bars that stay inside their diameter", () => {
     const t = tube([V(0, 0, 0), V(0, 0, 5)], 1, 4);
     expect(t.length).toBe(4);

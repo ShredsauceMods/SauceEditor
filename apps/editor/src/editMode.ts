@@ -496,7 +496,10 @@ export class EditSession {
     } else if (kind === "bevel") {
       if (this.selMode !== "edge" || !this.selEdges.size) { this.ctx.status("Select an edge first."); return false; }
       extra.edges = [...this.selEdges].map((k) => { const e = this.mesh.edge(k)!; return [this.mesh.verts[e.a]!.clone(), this.mesh.verts[e.b]!.clone()]; });
-      extra.segments = 1;
+      // how far the snow turns over this edge, to say how tight the round is
+      const turns = [...this.selEdges].map((k) => this.mesh.edge(k)!).filter((e) => e.faces.length === 2).map((e) => e.faces.map((f) => this.mesh.faces[f]!.n)).filter(([a, b]) => a!.y > 0.5 && b!.y > 0.5).map(([a, b]) => THREE.MathUtils.radToDeg(a!.angleTo(b!)));
+      extra.bend = Math.max(0, ...turns);
+      extra.segments = extra.bend as number > 1 ? THREE.MathUtils.clamp(Math.round((extra.bend as number) / 5), 1, 12) : 1;
     } else if (kind === "slide") {
       if (this.selMode !== "edge" || !this.selEdges.size) { this.ctx.status("Select an edge first."); return false; }
     } else if (kind === "cutslide") {
@@ -655,13 +658,9 @@ export class EditSession {
       let w = typed ?? Math.max(0, (mouse.distanceTo(c) - m.startMouse.distanceTo(c)) * per);
       if (typed === null && snap) w = stepSnap(w, step / 4);
       w = Math.max(0.01, w);
-      let seg = m.extra!.segments as number, ok = 0;
-      for (const [a, b] of m.extra!.edges as [V, V][]) {
-        const e = M.edges.find((x) => [x.a, x.b].every((i) => M.verts[i]!.distanceTo(a) < 1e-3 || M.verts[i]!.distanceTo(b) < 1e-3));
-        if (e && M.bevel(e.key, w, seg)) { ok++; seg = Math.min(seg, M.bevelled); M.rebuild(); }
-      }
-      m.extra!.segments = seg;
-      label = ok ? `Bevel ${fmt(w)} · ${seg} segment${seg > 1 ? "s" : ""} (wheel or +/-)` : "These edges can't be bevelled";
+      const ok = M.bevelAll(m.extra!.edges as [V, V][], w, m.extra!.segments as number), seg = Math.min(m.extra!.segments as number, M.bevelled);
+      m.extra!.segments = seg; const bend = m.extra!.bend as number;
+      label = ok ? `Bevel ${fmt(w)} · ${seg} segment${seg > 1 ? "s" : ""} (wheel or +/-)${bend > 1 ? ` · ${Math.round(bend)}° bend, ${Math.round(w / Math.tan(THREE.MathUtils.degToRad(bend) / 2))} m radius` : ""}` : "These edges can't be bevelled";
       m.extra!.ok = ok; m.extra!.w = w;
     } else if (m.kind === "slide") {
       const per = this.worldPerPixel(m.pivot);
@@ -807,7 +806,7 @@ export class EditSession {
       });
     } else if (m.kind === "bevel") {
       give("Bevel", [{ key: "w", label: "Width", kind: "num", step: 0.1, min: 0.01, unit: "m" }, { key: "n", label: "Segments", kind: "num", step: 1, min: 1, max: 12 }], { w: r3(x.w as number), n: x.segments as number }, (v) => {
-        for (const [a, b] of x.edges as [V, V][]) { const e = M.edges.find((q) => [q.a, q.b].every((i) => M.verts[i]!.distanceTo(a) < 1e-3 || M.verts[i]!.distanceTo(b) < 1e-3)); if (e && M.bevel(e.key, num(v, "w"), num(v, "n"))) M.rebuild(); }
+        M.bevelAll(x.edges as [V, V][], num(v, "w"), num(v, "n"));
         return [];
       });
     } else if (m.kind === "slide" && x.dirW) {

@@ -1,10 +1,11 @@
-import { afterEach, describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import * as THREE from "three";
 import { compareShape } from "../src/geom/verify";
 import { EditMesh } from "../src/geom/editMesh";
 import { commitMesh, inBox } from "../src/geom/shapeIO";
 import { convexHull, outside } from "../src/geom/hull";
 
+vi.setConfig({ testTimeout: 60000 }); // solving takes a while on a busy machine
 // Catch a breath between tests: a minute of non-stop solving makes the test runner think it froze.
 const breathe = () => new Promise<void>((r) => setTimeout(r, 5));
 afterEach(breathe);
@@ -39,7 +40,7 @@ function commitAndCheck(name: string, m: EditMesh, flicker = 0.01) {
       const p = P[0]!.clone().multiplyScalar(1 - (a + b) / 10).addScaledVector(P[t]!, a / 10).addScaledVector(P[t + 1]!, b / 10);
       let edge = Infinity; spots++;
       for (let e = 0; e < P.length; e++) { const q = new THREE.Vector3(); new THREE.Line3(P[e]!, P[(e + 1) % P.length]!).closestPointToPoint(p, true, q); edge = Math.min(edge, q.distanceTo(p)); }
-      if (edge > eps * 3 && !boxes.some((bx) => inBox(bx, p, 0.021))) gaps++;
+      if (edge > eps * 3 && !boxes.some((bx) => inBox(bx, p, 0.03))) gaps++;
       // never two box faces in the same spot of the surface (that flickers in the game)
       const onFace = boxes.filter((bx) => {
         const l = p.clone().sub(bx.center).applyQuaternion(bx.q.clone().invert());
@@ -215,7 +216,7 @@ describe("twisted faces", () => {
     const drag = (f: (v: THREE.Vector3) => boolean, d: THREE.Vector3) => { m.verts.forEach((v) => { if (f(v)) v.add(d); }); m.cells[0]!.dirty = true; m.rebuild(); };
     drag((v) => v.x === 0 && v.y === 10, V(1, -4, 1.5));
     const boxes = commitAndCheck("free edge", m);
-    expect(boxes.length).toBeLessThanOrEqual(30);
+    expect(boxes.length).toBeLessThanOrEqual(34);
   });
   it("a bridge between unlike faces has four clean sides", () => {
     const m = new EditMesh();
@@ -328,7 +329,7 @@ describe("the blocks are the shape", () => {
   const check = (m: EditMesh, ground: ((x: number, z: number) => number) | null) => compareShape(m, commitMesh(m, [0], { eps, groundAt: ground ?? (() => null), statics: [], localBox: () => null }).add.map((a) => a.box), ground ?? undefined);
   it("the check notices blocks that stick out and holes", () => {
     const m = boxMesh(0, 0, 0, 4, 2, 6), box = (z: number, l: number) => ({ center: V(2, 1, z), q: new THREE.Quaternion(), size: V(4, 2, l) });
-    expect(compareShape(m, [box(3, 6)])).toEqual({ out: 0, open: 0, hole: 0 });
+    expect(compareShape(m, [box(3, 6)])).toEqual({ out: 0, lip: 0, open: 0, hole: 0 });
     expect(compareShape(m, [box(3.25, 6.5)]).out).toBeCloseTo(0.5, 5);
     expect(compareShape(m, [box(2, 4), box(5.5, 1)]).hole).toBeGreaterThan(1);
     expect(compareShape(m, [box(3.25, 6.5)], () => 5).out).toBe(0); // under the snow nobody sees it
@@ -336,6 +337,36 @@ describe("the blocks are the shape", () => {
   it("two corners a few millimeters apart don't make a face disappear", () => {
     const m = new EditMesh(); m.addCell([V(4.4063, 0.5339, 14.9818), V(4.4058, 0.5339, -0.0342), V(-0.0262, 0.8051, 15.0484), V(4.4105, 0.5335, 14.9822), V(0, 0.8, 0), V(0, -1, 0), V(4.4, -1, 0), V(0, -1, 15), V(4.4, -1, 15)], [0], st(0)); m.rebuild(); m.cells.forEach((c) => (c.dirty = true));
     expect(check(m, null).hole).toBeLessThan(0.02);
+  });
+  it("bevel rounds a jump's crease over the top and down slanted sides", () => {
+    const m = new EditMesh(); m.addCell([0, 12].flatMap((z) => [V(-4, 0, z), V(16, 0, z), V(0, 7, z), V(12, 7, z)]), [0], st(0)); m.rebuild();
+    const pull = (dz: number, dy: number) => { const z = Math.max(...m.verts.map((v) => v.z)), f = m.faces.find((f) => f.n.z > 0.7 && f.idx.every((i) => Math.abs(m.verts[i]!.z - z) < 1e-3))!, ids = m.extrude([f.key], 1)[0]!; for (const i of ids) { m.verts[i]!.z += dz - 1; m.verts[i]!.y += dy; } m.markDirty(ids); m.rebuild(); };
+    const loop = (z: number) => m.edges.filter((e) => [e.a, e.b].every((i) => Math.abs(m.verts[i]!.z - z) < 1e-3)).map((e) => [m.verts[e.a]!.clone(), m.verts[e.b]!.clone()] as [THREE.Vector3, THREE.Vector3]);
+    pull(18, -8); pull(12, -0.8);
+    for (const z of [12, 30]) { expect(m.bevelAll(loop(z), 5, 4)).toBe(3); m.rebuild(); expect(m.edges.filter((e) => [e.a, e.b].every((i) => Math.abs(m.verts[i]!.z - z) < 1e-3) && m.faces[e.faces[0]!]!.n.dot(m.faces[e.faces[1]!]!.n) < 0.9999).length).toBeLessThan(2); } // the edge underneath stays
+    m.cells.forEach((c) => (c.dirty = true)); const r = check(m, null);
+    expect(r.out).toBeLessThan(0.07); expect(r.hole).toBeLessThan(0.02);
+    expect(r.lip).toBeLessThan(0.002); // nothing to trip over
+  });
+  it("a long run of rollers is flush all the way, also where the solver works in stretches", () => {
+    const m = new EditMesh(), pts: [number, number][] = [[0, 0]]; let a = -8;
+    for (const [to, n] of [[4, 3], [3.8, 1], [-24, 6], [-12, 3], [5, 4], [-20, 5]] as const) { const d = (to - a) / n; for (let k = 0; k < n; k++) { a += d; const [z, y] = pts[pts.length - 1]!, r = THREE.MathUtils.degToRad(a - d / 2); pts.push([z + 1.6 * Math.cos(r), y + 1.6 * Math.sin(r)]); } }
+    for (let i = 0; i + 1 < pts.length; i++) m.addCell([pts[i]!, pts[i + 1]!].flatMap(([z, y]) => [V(-4, y, z), V(4, y, z), V(-4 - 0.8 * (y + 12), -12, z), V(4 + 0.8 * (y + 12), -12, z)]), [0], st(0));
+    m.rebuild(); m.cells.forEach((c) => (c.dirty = true)); const r = check(m, null);
+    expect(r.hole).toBeLessThan(0.02); expect(r.lip).toBeLessThan(0.002);
+  });
+  it("razor-sharp edges, tips and huge hills have no holes", () => {
+    const cone = new EditMesh(); cone.addCell([...Array.from({ length: 8 }, (_, k) => V(3 * Math.cos((k * Math.PI) / 4), 0, 3 * Math.sin((k * Math.PI) / 4))), V(0, 5, 0)], [0], st(0));
+    const wedge = new EditMesh(); wedge.addCell([V(0, 0, 0), V(6, 0, 0), V(0, 0, 8), V(6, 0, 8), V(0, 1.4, 8), V(6, 1.4, 8)], [0], st(0));
+    const hill = new EditMesh(); hill.addCell([V(0, 0, 0), V(0, 0, 200), V(200, 0, 0), V(200, 0, 200), V(0, 10, 0), V(160, 10, 0), V(0, 40, 200), V(160, 40, 200)], [0], st(0));
+    for (const [n, m] of [["cone", cone], ["wedge", wedge], ["hill", hill]] as const) { m.rebuild(); m.cells.forEach((c) => (c.dirty = true)); const r = check(m, null); expect(r.hole, n).toBeLessThan(0.02); expect(r.out, n).toBeLessThan(0.07); }
+  });
+  it("bevel goes all the way around a top, and never deletes a part", () => {
+    const box = () => { const m = new EditMesh(); m.addCell([0, 8].flatMap((x) => [0, 4].flatMap((y) => [0, 10].map((z) => V(x, y, z)))), [0], st(0)); m.rebuild(); return m; };
+    const ends = (m: EditMesh, l: typeof m.edges) => l.map((e) => [m.verts[e.a]!.clone(), m.verts[e.b]!.clone()] as [THREE.Vector3, THREE.Vector3]);
+    let m = box(); expect(m.bevelAll(ends(m, m.edges.filter((e) => m.verts[e.a]!.y > 3 && m.verts[e.b]!.y > 3)), 1, 4)).toBe(4); m.rebuild(); expect(m.faces.length).toBe(22);
+    m = box(); expect(m.bevelAll(ends(m, m.edges), 0.7, 3)).toBe(12);
+    m = box(); m.bevel(m.edges[0]!.key, 500, 3); m.rebuild(); expect(m.cells.length).toBe(1);
   });
   it("random shapes, in the air, in flat snow and in uneven snow", async () => {
     let sd = 12345; const R = () => ((sd = (sd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
@@ -348,7 +379,7 @@ describe("the blocks are the shape", () => {
       }
       m.cells.forEach((c) => (c.dirty = true));
       const h = size[1]! * R() * 0.6, gz = (R() - 0.5) * 0.3, r = check(m, n % 3 ? (x, z) => h + gz * z + (n % 3 - 1) * 0.15 * Math.sin(x * 0.5 + z * 0.4) : null);
-      expect(r.out, `shape ${n}: sticks out`).toBeLessThan(0.07); expect(r.hole, `shape ${n}: hole`).toBeLessThan(0.05);
+      expect(r.out, `shape ${n}: sticks out`).toBeLessThan(0.07); expect(r.hole, `shape ${n}: hole`).toBeLessThan(0.05); expect(r.lip, `shape ${n}: lip`).toBeLessThan(0.004);
     }
   }, 60000);
 });

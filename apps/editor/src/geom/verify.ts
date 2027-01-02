@@ -1,11 +1,14 @@
 import * as THREE from "three";
-import type { EditMesh } from "./editMesh";
+import { edgeKey, type EditMesh } from "./editMesh";
 import type { BoxOut } from "./decompose";
+import { rideable, SIDE } from "./fit";
 
 /** How far a shape's blocks are from the shape as drawn. */
 export interface Mismatch {
   /** Furthest a block sticks out of the shape, in meters. */
   out: number;
+  /** Highest a block stands out of a surface people ride on, in meters: a few millimeters already bump. */
+  lip: number;
   /** Share of the visible surface with no block behind it. */
   open: number;
   /** Biggest open patch, in square meters (roughly). */
@@ -18,18 +21,29 @@ type Ground = (x: number, z: number) => number | null;
  * is the blocks, so this is the check that both are the same. Anything under the snow is ignored.
  */
 export function compareShape(mesh: EditMesh, boxes: BoxOut[], ground: Ground = () => null): Mismatch {
-  const hulls = mesh.shapes.map((s) => s.hull.map((f) => [f.n.x, f.n.y, f.n.z, f.d] as const)).filter((h) => h.length);
+  // sides you can see, not the ones where two parts of the shape meet
+  const seenFace = (n: THREE.Vector3, d: number) => mesh.faces.some((f) => f.n.dot(n) > 1 - 1e-6 && Math.abs(f.n.dot(mesh.verts[f.idx[0]!]!) - d) < 1e-3);
+  const hulls = mesh.shapes.map((s) => s.hull.map((f) => [f.n.x, f.n.y, f.n.z, f.d, rideable(f.n), seenFace(f.n, f.d)] as const)).filter((h) => h.length);
+  // where people ride: the surfaces themselves, up to a hand's width from a wall or an open side
+  const decks = mesh.faces.map((f, i) => ({ f, i })).filter(({ f }) => rideable(f.n)).map(({ f, i }) => ({ n: f.n, d: f.d, rim: f.idx.map((a, k) => {
+    const b = f.idx[(k + 1) % f.idx.length]!, A = mesh.verts[a]!, t = f.n.clone().cross(mesh.verts[b]!.clone().sub(A).normalize()), e = mesh.edge(edgeKey(a, b)), on = !!e && e.faces.some((q) => q !== i && rideable(mesh.faces[q]!.n));
+    return [t.x, t.y, t.z, t.dot(A) + (on ? -1e-3 : 0.05)] as const;
+  }) }));
+  const ax = [0, 1, 2].map(() => new THREE.Vector3()), up1 = new THREE.Vector3(), overDeck = (p: THREE.Vector3, by: number, b: BoxOut) => decks.some((g) => { const h = g.n.dot(p) - g.d; return Math.abs(h - by) < 2e-3 && g.rim.every((l) => l[0] * p.x + l[1] * p.y + l[2] * p.z > l[3])
+    // a block that goes on up from here is a wall, not a bump
+    && !(up1.copy(p).addScaledVector(g.n, 0.15).sub(b.center), ax.every((a, k) => Math.abs(up1.dot(a)) <= b.size.getComponent(k) / 2 + 2e-3)); });
   const buried = (p: THREE.Vector3, by = 0) => { const g = ground(p.x, p.z); return g !== null && p.y < g + by; };
-  const p = new THREE.Vector3(), ax = [0, 1, 2].map(() => new THREE.Vector3());
-  let out = 0;
+  const p = new THREE.Vector3();
+  let out = 0, lip = 0;
   for (const b of boxes) {
     const s = b.size.toArray(), n = s.map((v) => Math.min(24, Math.max(2, Math.ceil(v / 0.25))));
     ax.forEach((a, k) => a.set(0, 0, 0).setComponent(k, 1).applyQuaternion(b.q));
     for (let i = 0; i <= n[0]!; i++) for (let j = 0; j <= n[1]!; j++) for (let k = 0; k <= n[2]!; k++) {
       if (i % n[0]! && j % n[1]! && k % n[2]!) continue; // inside
       p.copy(b.center).addScaledVector(ax[0]!, (i / n[0]! - 0.5) * s[0]!).addScaledVector(ax[1]!, (j / n[1]! - 0.5) * s[1]!).addScaledVector(ax[2]!, (k / n[2]! - 0.5) * s[2]!);
-      let near = Infinity;
-      for (const h of hulls) { let d = 0; for (const f of h) { d = Math.max(d, f[0] * p.x + f[1] * p.y + f[2] * p.z - f[3]); if (d >= near) break; } near = Math.min(near, d); if (near <= out) break; }
+      let near = Infinity, ride = false;
+      for (const h of hulls) { let up = 0, side = -Infinity, rim = -Infinity; for (const f of h) { const v = f[0] * p.x + f[1] * p.y + f[2] * p.z - f[3]; if (f[4]) up = Math.max(up, v); else { side = Math.max(side, v); if (f[5]) rim = Math.max(rim, v); } if (up >= near || side >= near) break; } const d = Math.max(up, side); if (d < near) { near = d; ride = up >= side && rim < -SIDE; /* not right at the side, nobody rides there */ } if (near <= Math.min(out, lip)) break; }
+      if (ride && near > lip && overDeck(p, near, b) && !buried(p)) lip = near;
       if (near > out && !buried(p)) out = near;
     }
   }
@@ -69,5 +83,5 @@ export function compareShape(mesh: EditMesh, boxes: BoxOut[], ground: Ground = (
     }
     seen += all ? area : 0; miss += bad; hole = Math.max(hole, bad);
   }
-  return { out, open: seen ? miss / seen : 0, hole };
+  return { out, lip, open: seen ? miss / seen : 0, hole };
 }

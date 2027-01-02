@@ -210,25 +210,28 @@ export function hangWire(points: V[], sag: number, perSpan: number): V[] {
   const out: V[] = [];
   for (let i = 0; i + 1 < points.length; i++) for (let k = i ? 1 : 0; k <= perSpan; k++) {
     const s = k / perSpan;
-    const p = points[i]!.clone().lerp(points[i + 1]!, s); p.y -= 4 * sag * s * (1 - s);
+    const a = points[i]!, b = points[i + 1]!, L = a.distanceTo(b), p = a.clone().lerp(b, s); if (L > 0) p.y -= 4 * sag * s * (1 - s) * (Math.hypot(b.x - a.x, b.z - a.z) / L); // an upright span doesn't hang
     out.push(p);
   }
   return out;
 }
-/** Bars along a line of points (length along Z). plates > 1 makes the bar round from that many crossed plates. */
+/** Bars along a line of points (length along Z). At a bend both reach the outer corner; the open ends get `extend`. plates > 1 makes the bar round from that many crossed plates. */
 export function tube(pts: V[], diameter: number, plates: number, extend = 0): BoxOut[] {
   const out: BoxOut[] = [], m = Math.max(1, Math.round(plates));
   for (let i = 0; i + 1 < pts.length; i++) {
     const f = pts[i + 1]!.clone().sub(pts[i]!); const L = f.length();
     if (L < 1e-4) continue;
     f.normalize();
-    const hint = Math.abs(f.y) > 0.99 ? v3(1, 0, 0) : v3(0, 1, 0);
+    const side = [pts[i + 2]?.clone().sub(pts[i + 1]!), pts[i - 1] && pts[i]!.clone().sub(pts[i - 1]!)].find((d) => d && Math.hypot(d.x, d.z) > 1e-3); // an upright piece lines up with the one it meets
+    const hint = Math.abs(f.y) > 0.99 ? side?.setY(0) ?? v3(1, 0, 0) : v3(0, 1, 0);
     const u = hint.addScaledVector(f, -hint.dot(f)).normalize(), r = v3().crossVectors(u, f);
     const q0 = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(r, u, f));
-    const mid = pts[i]!.clone().add(pts[i + 1]!).multiplyScalar(0.5);
+    const reach = (a: V | undefined, b: V | undefined) => { const d = a && b ? b.clone().sub(a) : null; return d && d.lengthSq() > 1e-8 ? Math.max(extend, (diameter / 2) * Math.tan(Math.min(d.angleTo(f), 1.75) / 2)) : extend; };
+    const e0 = reach(pts[i - 1], pts[i]), e1 = reach(pts[i + 1], pts[i + 2]);
+    const mid = pts[i]!.clone().add(pts[i + 1]!).multiplyScalar(0.5).addScaledVector(f, (e1 - e0) / 2);
     for (let k = 0; k < m; k++) {
       const h = m === 1 ? diameter : diameter * Math.cos(Math.PI / (2 * m)), w = m === 1 ? diameter : diameter * Math.sin(Math.PI / (2 * m));
-      out.push({ center: mid.clone(), q: new THREE.Quaternion().setFromAxisAngle(f, (Math.PI * k) / m).multiply(q0), size: v3(w, h, L + 2 * extend) });
+      out.push({ center: mid.clone(), q: new THREE.Quaternion().setFromAxisAngle(f, (Math.PI * k) / m).multiply(q0), size: v3(w, h, L + e0 + e1) });
     }
   }
   return out;

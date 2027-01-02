@@ -14,6 +14,8 @@ export interface BuildCtx {
   localBox: (prefab: string) => THREE.Box3 | null;
   isBlock: (prefab: string) => boolean;
   camera: THREE.Camera;
+  /** The line of sight under the mouse. */
+  ray: (e: PointerEvent) => THREE.Ray;
   surface: (e: PointerEvent, excludeIds?: Set<number>) => { point: THREE.Vector3; index?: number } | null;
   toScreen: (v: THREE.Vector3) => THREE.Vector2;
   groundAt: (x: number, z: number) => number | null;
@@ -49,23 +51,55 @@ export function makeBuildTools(ctx: BuildCtx) {
   const need = (ok: boolean, msg: string) => { if (!ok) ctx.toast(msg); return ok; };
 
   /** Points clicked in the level, shared by the path, wire and measure tools. */
-  function clicks(o: { exclude?: () => Set<number>; corner?: boolean; first?: () => V | null } = {}) {
-    const pts: V[] = []; let hover: V | null = null;
+  function clicks(o: { exclude?: () => Set<number>; corner?: boolean; first?: () => V | null; ground?: () => boolean } = {}) {
+    const pts: V[] = []; let hover: V | null = null, guide: [V, V] | null = null, cornerHit = false, yaw0 = 0;
+    const UP = new THREE.Vector3(0, 1, 0), heading = (a: number) => new THREE.Vector3(Math.sin(a), 0, Math.cos(a));
+    /** Hold Ctrl: the next point goes straight up, straight ahead or square to the side, whichever is closest to the mouse. */
+    const square = (e: PointerEvent, hit: V | null): V | null => {
+      const all = [...(o.first?.() ? [o.first()!] : []), ...pts], from = all[all.length - 1]!, last = all.length > 1 ? from.clone().sub(all[all.length - 2]!) : null;
+      const yaws = [yaw0]; if (last && Math.hypot(last.x, last.z) > 0.02) yaws.unshift(Math.atan2(last.x, last.z));
+      const axes = yaws.flatMap((a) => [heading(a), heading(a + Math.PI / 2)]);
+      if (o.ground?.()) { // follows the snow: only the heading counts
+        if (!hit) return null;
+        const d = hit.clone().sub(from).setY(0), a = axes.reduce((x, y) => (Math.abs(y.dot(d)) > Math.abs(x.dot(d)) + 1e-6 ? y : x)), p = from.clone().addScaledVector(a, a.dot(d));
+        p.y = ctx.groundAt(p.x, p.z) ?? hit.y; guide = [from, p]; return p;
+      }
+      axes.push(UP); if (last && last.length() > 0.02 && Math.abs(last.y) > 1e-3) axes.push(last.clone().normalize());
+      const ray = ctx.ray(e), m = new THREE.Vector2(e.clientX, e.clientY), w = from.clone().sub(ray.origin); let best: V | null = null, bd = Infinity;
+      for (const a of axes) {
+        const c = a.dot(ray.direction), k = 1 - c * c; if (k < 2e-3) continue; // pointing right at the camera
+        let t = (c * w.dot(ray.direction) - w.dot(a)) / k; const p = from.clone().addScaledVector(a, t);
+        if (Math.abs(t) > 2000 || p.clone().sub(ray.origin).dot(ray.direction) < 0.05) continue;
+        const d = ctx.toScreen(p).distanceTo(m); if (d > bd - 0.5) continue;
+        if (cornerHit && hit) t = hit.clone().sub(from).dot(a); // line up with the corner under the mouse
+        bd = d; best = from.clone().addScaledVector(a, t);
+      }
+      if (best) guide = [from, best]; return best;
+    };
     const at = (e: PointerEvent): V | null => {
+      guide = null; cornerHit = false;
+      const p = free(e); if (!(e.ctrlKey || e.metaKey) || !(pts.length || o.first?.())) return p;
+      return square(e, p) ?? p;
+    };
+    const free = (e: PointerEvent): V | null => {
       const hit = ctx.surface(e, o.exclude?.());
       if (!hit) return null;
+      if (!pts.length) { const b = hit.index !== undefined ? ctx.box(ctx.objects()[hit.index]!) : null; yaw0 = 0; // start on a turned block: go by its sides
+        if (b) { const s = [0, 1, 2].map((k) => G.axisOf(b, k)).filter((a) => Math.abs(a.y) < 0.7).sort((a, z) => Math.abs(a.y) - Math.abs(z.y))[0]; if (s) yaw0 = Math.atan2(s.x, s.z); } }
       if (o.corner && hit.index !== undefined) { // jump to a corner or edge middle close to the mouse
         const ob = ctx.objects()[hit.index]!, b = ctx.box(ob), segs = ctx.segments(ob) ?? (b ? edgesOf(b) : []), m = new THREE.Vector2(e.clientX, e.clientY);
         let best: V | null = null, bd = 12;
         for (const [a, z] of segs) for (const p of [a, z, a.clone().add(z).multiplyScalar(0.5)]) { const d = ctx.toScreen(p).distanceTo(m); if (d < bd) { bd = d; best = p; } }
-        if (best) return best.clone();
+        if (best) { cornerHit = true; return best.clone(); }
       }
       return hit.point.clone();
     };
     return {
       pts,
+      /** The straight line Ctrl holds you to, drawn a bit past the point. */
+      guides: (): [V, V][] => { if (!guide || !hover) return []; const d = guide[1].clone().sub(guide[0]), L = d.length(); return L < 1e-3 ? [] : [[guide[0], guide[1].clone().addScaledVector(d, Math.max(1, L * 0.25) / L)]]; },
       line: () => { const f = o.first?.(); return [...(f ? [f] : []), ...pts, ...(hover ? [hover] : [])]; },
-      click: (e: PointerEvent) => { const p = at(e); if (p) { pts.push(p); hover = null; } },
+      click: (e: PointerEvent) => { const p = at(e); if (p && !(pts.length && p.distanceTo(pts[pts.length - 1]!) < 1e-3)) { pts.push(p); hover = null; } },
       move: (e: PointerEvent) => { hover = at(e); return true; },
       back: () => { hover = null; return !!pts.pop(); },
       settle: () => { if (pts.length > (o.first ? 0 : 1)) hover = null; }, // nothing clicked yet: the mouse is the end point
@@ -270,12 +304,12 @@ export function makeBuildTools(ctx: BuildCtx) {
     if (!need(src.length > 0, "Select what to repeat.")) return null;
     const bb = bounds(src), c = bb.getCenter(new THREE.Vector3()), base = new THREE.Vector3(c.x, bb.min.y, c.z), size = bb.getSize(new THREE.Vector3());
     const ids = new Set(src.map((o) => o.id));
-    const cl = clicks({ exclude: () => ids, first: () => base });
+    const cl = clicks({ exclude: () => ids, first: () => base, ground: () => true });
     const single = src.length === 1 && ctx.isBlock(src[0]!.prefab) ? ctx.box(src[0]!) : null;
     const long = single ? Math.max(single.size.x, single.size.z) : Math.max(size.x, size.z);
     return {
       id: "path", title: "Along a Path", label: "Along a path",
-      help: "Click points · Backspace: undo point",
+      help: "Click points · Ctrl: 90° · Backspace: undo point",
       defaults: { mode: "copies", spacing: Math.round(long * 100) / 100, smooth: true, face: true, ground: true, jt: 0, js: 0, seed: 1 },
       params: [
         ...(single ? [{ key: "mode", label: "Pieces", kind: "sel" as const, options: [["copies", "Copies"], ["join", "Joined"]] as [string, string][] }] : []),
@@ -325,7 +359,7 @@ export function makeBuildTools(ctx: BuildCtx) {
     const cl = clicks({ corner: true });
     return {
       id: "wire", title: "Wire, Rail or Pipe", label: "Wire",
-      help: "Click points · Wheel: sag · Backspace: undo point",
+      help: "Click points · Ctrl: 90° · Wheel: sag · Backspace: undo point",
       defaults: { width: 0.08, sag: 1, curve: false, pieces: 8, plates: 1, lift: 0, type: "1", color: "black" },
       params: [
         { key: "width", label: "Thickness", kind: "num", step: 0.02, min: 0.05, max: 20 },
@@ -345,7 +379,7 @@ export function makeBuildTools(ctx: BuildCtx) {
         const pts = v.curve ? G.samplePath(G.pathCurve(line, true), Math.min(1000, n * (line.length - 1))).map((s) => s.p) : G.hangWire(line, num(v, "sag"), num(v, "sag") > 0 ? n : 1);
         const w = num(v, "width"), m = Number(v.plates);
         const objects = G.tube(pts, w, m, w * 0.08).map((b) => { b.size.x = Math.max(0.05, b.size.x); b.size.y = Math.max(0.05, b.size.y); return made(b, CONCRETE, COLORS[v.color as string]!, Number(v.type)); }).filter((o): o is LevelObject => !!o);
-        return { objects, dots: line, info: `${objects.length} pieces · ${fmt(G.pathLength(pts), 1)} long` };
+        return { objects, dots: line, lines: cl.guides().map((l) => l.map((p) => p.clone().add(new THREE.Vector3(0, num(v, "lift"), 0))) as [V, V]), info: `${objects.length} pieces · ${fmt(G.pathLength(pts), 1)} long` };
       },
     };
   }
@@ -380,7 +414,7 @@ export function makeBuildTools(ctx: BuildCtx) {
     const cl = clicks({ corner: true });
     return {
       id: "measure", title: "Measure", label: "", readOnly: true, defaults: {}, params: [],
-      help: "Click points · Backspace: undo point",
+      help: "Click points · Ctrl: 90° · Backspace: undo point",
       onClick: (e) => cl.click(e), onMove: (e) => cl.move(e), back: () => cl.back(), settle: () => cl.settle(),
       compute: () => {
         const p = cl.line(); let total = 0;

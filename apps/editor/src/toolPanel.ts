@@ -27,6 +27,8 @@ export interface Result {
   replace?: Iterable<number>;
   /** The objects are whole copies of these (in this order), so grouped things stay grouped. */
   copiesOf?: number[];
+  /** Put everything in a group with this name. */
+  group?: string;
   /** Called when the result goes into the level. */
   keep?: () => void;
   info?: string;
@@ -46,6 +48,12 @@ export interface ToolSpec {
   done?: (n: number) => string;
   apply?: string;
   lineColor?: number;
+  /** Can't be adjusted after adding it. */
+  once?: boolean;
+  /** Show the preview in its own colors, not lit up. */
+  plain?: boolean;
+  /** Settings that start fresh every time. */
+  forget?: string[];
   /** Read-only tools (measuring) have nothing to add. */
   readOnly?: boolean;
   buttons?: { text: string; title?: string; run: (v: Vals) => void }[];
@@ -99,7 +107,7 @@ export class ToolPanel {
     let saved: Vals = {};
     try { saved = JSON.parse(localStorage.getItem(`sauce-tool-${spec.id}`) ?? "{}") as Vals; } catch {}
     this.v = { ...spec.defaults };
-    for (const p of spec.params) if (typeof saved[p.key] === typeof spec.defaults[p.key]) this.v[p.key] = saved[p.key]!;
+    for (const p of spec.params) if (!spec.forget?.includes(p.key) && typeof saved[p.key] === typeof spec.defaults[p.key]) this.v[p.key] = saved[p.key]!;
     Object.assign(this.v, over);
     this.more = spec.params.some((p) => p.adv && this.v[p.key] !== spec.defaults[p.key]); // never hide a changed value
     this.build();
@@ -139,7 +147,7 @@ export class ToolPanel {
     const objs = r?.objects ?? [];
     const lv = { ...(this.host.level() ?? {}), objects: objs } as Level;
     const mine = ++this.token;
-    void this.ghost.rebuild(lv).then(() => { if (mine === this.token) this.ghost.showSelection(lv, new Set(objs.map((_, i) => i)), 300); });
+    void this.ghost.rebuild(lv).then(() => { if (mine === this.token) if (this.spec?.plain) this.ghost.selectionGroup.clear(); else this.ghost.showSelection(lv, new Set(objs.map((_, i) => i)), 300); });
     this.lines.geometry.dispose(); this.lines.geometry = new THREE.BufferGeometry().setFromPoints((r?.lines ?? []).flat());
     (this.lines.material as THREE.LineBasicMaterial).color.set(s.lineColor ?? 0x7ee787);
     this.lines.visible = !!r?.lines?.length;
@@ -218,7 +226,10 @@ export class ToolPanel {
     return false;
   }
   pointerDown(e: PointerEvent): void { const s = this.spec; if (s?.onClick) { s.onClick(e, this.v); if (this.spec === s) this.refresh(); } }
-  pointerMove(e: PointerEvent): void { if (this.spec?.onMove?.(e, this.v)) this.refresh(); }
+  private lastMove: PointerEvent | null = null;
+  /** Ctrl went down or up: show what that changes without waiting for the mouse to move. */
+  modifier(held: boolean): void { const m = this.lastMove; if (this.spec?.onMove && m) this.pointerMove({ clientX: m.clientX, clientY: m.clientY, ctrlKey: held, metaKey: false } as PointerEvent); }
+  pointerMove(e: PointerEvent): void { this.lastMove = e; if (this.spec?.onMove?.(e, this.v)) this.refresh(); }
 
   private build(): void {
     const s = this.spec!;
